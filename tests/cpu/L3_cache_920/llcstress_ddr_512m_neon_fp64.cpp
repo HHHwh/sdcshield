@@ -7,7 +7,7 @@
  *  trap comment) — re-typed ONLY in the datapath: each slot is a
  *  float64x2 (2 f64 lanes in the same 16 bytes) and the RMW add is
  *  vaddq_f64(+1.0) — FP pipe / FP register file.  The shared window is
- *  now 512 MB — at least 2.3x the total L3 of every lab fleet node
+ *  now 512 MB — about 2.29x the total L3 of every lab fleet node
  *  (0105/0201/0202 96MB, 0101/0103/0203 128MB, 0102 192MB,
  *  0104 224MB) — so the working set is deterministically DDR-served.
  *  The slot itself IS the persistent golden (only its owner writes
@@ -33,9 +33,10 @@ static inline void st_vec(double *a, float64x2_t v) {
 
 static constexpr size_t LLSN_MEM_SIZE  = 512ULL * 1024 * 1024; /* 512 MB DDR */
 /* 2026-11-18 L3-capability rework (twin of the scalar parent's):
- * STRIDE_V 1024 -> 512 so a thread's own-slot footprint is 8192 lines
- * (512 KB = the private L2 boundary, parent parity), plus a DELAYED
- * RE-VERIFICATION sweep below. */
+ * STRIDE_V 1024 -> 512; at 512MB the window has 65536 bands, so a
+ * thread's own slots touch 65536 distinct lines = 4 MB (the old 64MB
+ * parent's 8192 lines / 512 KB is no longer the figure), plus a
+ * DELAYED RE-VERIFICATION sweep below. */
 static constexpr size_t LLSN_STRIDE_V  = 512;    /* f64x2 slots per band  */
 static constexpr size_t LLSN_BANDS     = LLSN_MEM_SIZE / 16 / LLSN_STRIDE_V;
 static constexpr uint64_t LLSN_SWEEP_EVERY = 8 * LLSN_BANDS; /* same 8 visits/band cadence as the 64MB parent */
@@ -43,7 +44,7 @@ static constexpr uint64_t LLSN_SWEEP_EVERY = 8 * LLSN_BANDS; /* same 8 visits/ba
 static int llcstress_ddr_512m_neon_fp64_init(struct test *test) {
     /* throwing-new OOM follows the repo T10 convention (cf.
      * gemm_cdouble_dynamic_square): bad_alloc -> clean SKIP. */
-    std::vector<uint8_t> *mem;
+    std::vector<uint8_t> *mem = nullptr;
     try {
         mem = new std::vector<uint8_t>;
         mem->resize(LLSN_MEM_SIZE);
@@ -68,8 +69,18 @@ static int llcstress_ddr_512m_neon_fp64_run(struct test *test, int cpu) {
 
     /* per-band count table: each band's slot holds THAT band's visit
      * count, so the golden must be per-band too (parent's structure,
-     * kept verbatim — just re-typed to f64 lanes). */
-    std::vector<double> counts(LLSN_BANDS * 2, 0.0);
+     * kept verbatim — just re-typed to f64 lanes).
+     * Allocate in the run so an OOM degrades to an honest SKIP, not a
+     * child abort (plan review-focus 3). */
+    std::vector<double> counts;
+    try {
+        counts.assign(LLSN_BANDS * 2, 0.0);
+    } catch (const std::bad_alloc &) {
+        log_skip(RuntimeSkipCategory,
+                 "memory: %s per-thread %zuKB shadow", test->id,
+                 (LLSN_BANDS * 2 * sizeof(double)) >> 10);
+        return EXIT_SKIP;
+    }
 
     do {
         for (uint64_t batch = 0; batch < LLSN_SWEEP_EVERY; ++batch) {
@@ -137,7 +148,7 @@ static int llcstress_ddr_512m_neon_fp64_run(struct test *test, int cpu) {
     return EXIT_SUCCESS;
 }
 
-DECLARE_TEST(llcstress_ddr_512m_neon_fp64, "High-frequency random roaming over a 512MB shared DDR window (2.3-5.3x every fleet node's total L3: 96-224MB) with per-thread f64x2 interleave slots: asm ldr/vaddq_f64/str RMW + immediate bit-exact read-back PLUS delayed element-exact re-verification sweep (ARM64)")
+DECLARE_TEST(llcstress_ddr_512m_neon_fp64, "High-frequency random roaming over a 512MB shared DDR window (2.29-5.33x every fleet node's total L3: 96-224MB) with per-thread f64x2 interleave slots: asm ldr/vaddq_f64/str RMW + immediate bit-exact read-back PLUS delayed element-exact re-verification sweep (ARM64)")
     .groups = DECLARE_TEST_GROUPS(&group_math),
     .test_init = llcstress_ddr_512m_neon_fp64_init,
     .test_run = llcstress_ddr_512m_neon_fp64_run,

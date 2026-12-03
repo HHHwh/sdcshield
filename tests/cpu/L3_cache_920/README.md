@@ -47,7 +47,7 @@
 - `llcstress_ddr_256m_neon`——256MB 共享 DDR 窗（大于八节点整机 L3 总量
   96–224MB），每线程 uint32x4 交错独占槽 + NEON RMW + 延迟 element-exact
   全槽复验
-- `llcstress_ddr_512m_neon_fp64`——512MB 共享 DDR 窗（≥2.3× 最大整机 L3
+- `llcstress_ddr_512m_neon_fp64`——512MB 共享 DDR 窗（≈2.29× 最大整机 L3
   总量），f64x2 交错独占槽 + 延迟 element-exact 全槽复验
 - `llc_randomized_load` / `llc_uniform_load`（各 +`_neon`、`_neon_fp64`）——
   24MB 动态簇窗压力 + 周期稠密 element-exact golden 扫（逐元素比对）
@@ -112,10 +112,13 @@
 | 0202 | Hengshan TS02F-F30 | 0xd01 | 96 | 512K | 24M×4 | 96M | 64K | 4 | 313G | 无 |
 | 0203 | TG225 B1 | 0xd01 | 126（128 物理） | 512K | 32M×4 | 128M | 64K | 4 | 381G | 无 |
 
-- 256MB DDR 共享窗 > 八节点全部整机 L3 总量；512MB ≥ 最大总量 224MB 的
-  2.3 倍；`l3_total_fill_neon_fp64` 按各节点总量（96/128/192/224MB）动态分配。
+- 256MB DDR 共享窗 > 八节点全部整机 L3 总量；512MB ≈ 最大总量 224MB 的
+  2.29 倍；`l3_total_fill_neon_fp64` 按各节点总量（96/128/192/224MB）动态分配。
 - 0104 是唯一 SVE1 机型（VL=256），但本目录用例均为 NEON/标量基线，无
   SVE 门控，八个节点全部可原生执行。
+- 0104 的 224MB 档由该机 sysfs 实测（`L3_total_bytes=234881024`，
+  4×56MB）推导；新二进制未在 0104 实跑。本机 0105 实跑
+  `window 100663296 bytes from 4 unique L3 instances` 验证了解析与窗口路径。
 
 ## x86-64
 

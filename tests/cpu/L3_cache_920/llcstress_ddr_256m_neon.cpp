@@ -31,15 +31,15 @@ static inline void st_vec(uint32_t *a, uint32x4_t v) {
 
 static constexpr size_t LLSN_MEM_SIZE  = 256ULL * 1024 * 1024; /* 256 MB DDR */
 /* 2026-11-18 L3-capability rework (twin of the scalar parent's):
- * STRIDE_V 1024 -> 512 so a thread's own-slot footprint is 8192 lines
- * (512 KB = the private L2 boundary, parent parity), plus a DELAYED
- * RE-VERIFICATION sweep below.  Slot exclusivity premise: bands are
- * claimed per (cpu % LLSN_STRIDE_V)-style slot assignment, so the
- * premise holds for cpu < LLSN_STRIDE_V = 512 — beyond 512 hardware
- * threads the slot would be shared; the framework's thread_count()
- * cap and the 96-logical-core lab parts keep this inert, and the
- * delayed sweep is band-keyed (not slot-keyed), so verification is
- * unaffected either way. */
+ * STRIDE_V 1024 -> 512; at 256MB the window has 32768 bands, so a
+ * thread's own slots touch 32768 distinct lines = 2 MB (the old 64MB
+ * parent's 8192 lines / 512 KB is no longer the figure), plus a
+ * DELAYED RE-VERIFICATION sweep below.  Slot exclusivity premise:
+ * slots are assigned per (cpu % LLSN_STRIDE_V), so the premise holds
+ * for cpu < LLSN_STRIDE_V = 512 — the lab fleet tops out at 192
+ * logical cores; a >512-thread host would alias slots and is not
+ * defended here.  The delayed sweep is band-keyed (not slot-keyed),
+ * so verification is unaffected either way. */
 static constexpr size_t LLSN_STRIDE_V  = 512;    /* uint32x4 slots per band */
 static constexpr size_t LLSN_BANDS     = LLSN_MEM_SIZE / 16 / LLSN_STRIDE_V;
 static constexpr uint64_t LLSN_SWEEP_EVERY = 8 * LLSN_BANDS; /* same 8 visits/band cadence as the 64MB parent */
@@ -47,7 +47,7 @@ static constexpr uint64_t LLSN_SWEEP_EVERY = 8 * LLSN_BANDS; /* same 8 visits/ba
 static int llcstress_ddr_256m_neon_init(struct test *test) {
     /* throwing-new OOM follows the repo T10 convention (cf.
      * gemm_cdouble_dynamic_square): bad_alloc -> clean SKIP. */
-    std::vector<uint8_t> *mem;
+    std::vector<uint8_t> *mem = nullptr;
     try {
         mem = new std::vector<uint8_t>;
         mem->resize(LLSN_MEM_SIZE);
@@ -73,8 +73,18 @@ static int llcstress_ddr_256m_neon_run(struct test *test, int cpu) {
     /* per-band count table: each band's slot holds THAT band's visit
      * count, so the golden must be per-band too — a single global
      * counter mismatches the moment any band is revisited (the first
-     * draft's bug: mem=band-count vs local=total-count). */
-    std::vector<uint32_t> counts(LLSN_BANDS * 4, 0);
+     * draft's bug: mem=band-count vs local=total-count).
+     * Allocate in the run so an OOM degrades to an honest SKIP, not a
+     * child abort (plan review-focus 3). */
+    std::vector<uint32_t> counts;
+    try {
+        counts.assign(LLSN_BANDS * 4, 0);
+    } catch (const std::bad_alloc &) {
+        log_skip(RuntimeSkipCategory,
+                 "memory: %s per-thread %zuKB shadow", test->id,
+                 (LLSN_BANDS * 4 * sizeof(uint32_t)) >> 10);
+        return EXIT_SKIP;
+    }
 
     do {
         for (uint64_t batch = 0; batch < LLSN_SWEEP_EVERY; ++batch) {

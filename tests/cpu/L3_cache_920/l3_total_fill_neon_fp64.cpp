@@ -62,7 +62,7 @@ static bool read_one_line(const std::string &path, char *buf, size_t bufsz) {
 
 static size_t parse_cache_size(const char *s) {
     char *end = nullptr;
-    unsigned long long v = strtoull(s, &end, 0);
+    unsigned long long v = strtoull(s, &end, 10);
     if (end && (*end == 'K' || *end == 'k'))
         v *= 1024;
     else if (end && (*end == 'M' || *end == 'm'))
@@ -96,6 +96,12 @@ static size_t l3_total_bytes(size_t *instances) {
             key = buf;
         else if (read_one_line(dir + "/shared_cpu_list", buf, sizeof buf))
             key = buf;
+        if (key.empty()) {
+            /* No instance key: dedup would collapse every slice into
+             * one.  Treat as probe failure (SKIP), never as a total. */
+            globfree(&g);
+            return 0;
+        }
         bool dup = false;
         for (const std::string &k : seen) {
             if (k == key) {
@@ -175,8 +181,18 @@ static int l3_total_fill_neon_fp64_run(struct test *test, int cpu) {
     double *base = reinterpret_cast<double *>(td->mem.data());
 
     /* per-band count table: each band's slot holds THAT band's visit
-     * count, so the golden must be per-band too (parent structure). */
-    std::vector<double> counts(bands * 2, 0.0);
+     * count, so the golden must be per-band too (parent structure).
+     * Allocate in the run so an OOM degrades to an honest SKIP, not a
+     * child abort (plan review-focus 3). */
+    std::vector<double> counts;
+    try {
+        counts.assign(bands * 2, 0.0);
+    } catch (const std::bad_alloc &) {
+        log_skip(RuntimeSkipCategory,
+                 "memory: %s per-thread %zuKB shadow", test->id,
+                 (bands * 2 * sizeof(double)) >> 10);
+        return EXIT_SKIP;
+    }
 
     do {
         for (uint64_t batch = 0; batch < sweep_every; ++batch) {

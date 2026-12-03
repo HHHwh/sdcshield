@@ -140,7 +140,7 @@ git mv tests/cpu/L3_cache_920/llcstress_neon_fp64.cpp \
 - [ ] **Step 3: 重命名函数与测试 ID**
 
 - `llcstress_neon_fp64_*` → `llcstress_ddr_512m_neon_fp64_*`。
-- `DECLARE_TEST(llcstress_ddr_512m_neon_fp64, "High-frequency random roaming over a 512MB shared DDR window (2.3-5.3x every fleet node's total L3) with per-thread f64x2 interleave slots: asm ldr/vaddq_f64/str RMW + immediate bit-exact read-back PLUS delayed element-exact re-verification sweep (ARM64)")`。
+- `DECLARE_TEST(llcstress_ddr_512m_neon_fp64, "High-frequency random roaming over a 512MB shared DDR window (2.29-5.33x every fleet node's total L3) with per-thread f64x2 interleave slots: asm ldr/vaddq_f64/str RMW + immediate bit-exact read-back PLUS delayed element-exact re-verification sweep (ARM64)")`。
 - 失败前缀同步；保留 PROD 与 `fracture_loop_count = -1`。
 
 - [ ] **Step 4: 更新 meson**
@@ -167,7 +167,7 @@ git commit -s -m "feat(tests): llcstress 512MB DDR 共享窗口专件（FP64 孪
 
 将冗余的 llcstress_neon_fp64 64MB 件改造为 512MB 共享窗口 DDR 完整性
 专件：f64x2 交错独占槽、asm 强制 LSU RMW、整数域精确计数影子 +
-延迟 element-exact 全槽复验。512MB ≥ 八节点整机 L3 总量的 2.3 倍，
+延迟 element-exact 全槽复验。512MB ≈ 八节点整机 L3 总量的 2.29 倍，
 可确定性压到 DDR。测试 ID: llcstress_ddr_512m_neon_fp64（PROD）。"
 git log -1 --format=%B | tail -1
 ```
@@ -349,13 +349,13 @@ git log -1 --format=%B | tail -1
 | 0202 | Hengshan TS02F-F30 | 0xd01 | 96 | 512K | 24M×4 | 96M | 64K | 4 | 313G | 无 |
 | 0203 | TG225 B1 | 0xd01 | 126（128 物理） | 512K | 32M×4 | 128M | 64K | 4 | 381G | 无 |
 
-- 说明：256MB 共享窗口 > 所有节点整机 L3 总量；512MB ≥ 2.3× 最大总量；`l3_total_fill` 覆盖各节点总量。
+- 说明：256MB 共享窗口 > 所有节点整机 L3 总量；512MB ≈ 2.29× 最大总量；`l3_total_fill` 覆盖各节点总量。
 
 - [ ] **Step 2: 更新能力矩阵三行**
 
 在 `docs/SDC_TEST_CAPABILITY_MATRIX_CN.md` 中：
 - 行 `llcstress_neon` → `llcstress_ddr_256m_neon`，工作集 64MB → 256MB，补“DDR，> 整机 L3 总量”。
-- 行 `llcstress_neon_fp64` → `llcstress_ddr_512m_neon_fp64`，工作集 64MB → 512MB，补“DDR，≥2.3× 整机 L3 总量”。
+- 行 `llcstress_neon_fp64` → `llcstress_ddr_512m_neon_fp64`，工作集 64MB → 512MB，补“DDR，≈2.29× 整机 L3 总量”。
 - 行 `memcpy_l3_cache_size_neon_fp64` → `l3_total_fill_neon_fp64`，描述改为“按唯一 L3 实例汇总总量（96/128/192/224MB）+ f64x2 交错槽随机漫游 + 延迟 element-exact 复验”；来源列注明退役 FP64 拷贝孪生。
 
 - [ ] **Step 3: 全仓残留检查**

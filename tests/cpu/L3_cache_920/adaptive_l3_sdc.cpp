@@ -27,9 +27,10 @@
  *   WRITE       mesh_upi_avx2_write_only_int.cpp / _neon_fp64
  *               (4MB per-thread buffer, write-fill + golden sum,
  *                delayed full re-read)
- *   COPY        memcpy_l3_cache_size.cpp / _neon / _neon_fp64
+ *   COPY        memcpy_l3_cache_size.cpp / _neon
  *               (1.5xL3 window, random L3-scale blocks, 0x5A poison,
- *                full memcmp)
+ *                full memcmp; the redundant _neon_fp64 copy twin was
+ *                retired 2026-12-03)
  *   RMW         llcstress.cpp / llcstress_ddr_256m_neon.cpp /
  *               llcstress_ddr_512m_neon_fp64.cpp
  *               (64MB/256MB/512MB shared windows, band-interleaved
