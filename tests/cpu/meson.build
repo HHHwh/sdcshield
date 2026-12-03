@@ -1310,7 +1310,9 @@ if host_machine.cpu_family() == 'aarch64'
             #（现 neon_memcpy_cache）NEON twins; see that directory's README.
             'L3_cache_920/llc_randomized_load_neon_fp64.cpp',
             'L3_cache_920/llc_uniform_load_neon_fp64.cpp',
-            'L3_cache_920/memcpy_l3_cache_size_neon_fp64.cpp',
+            # 2026-12-03: retired the redundant memcpy_l3_cache_size_neon_fp64
+            # copy twin; its slot now carries the dynamic L3-total-fill test.
+            'L3_cache_920/l3_total_fill_neon_fp64.cpp',
             'L3_cache_920/mesh_upi_avx2_read_L3_neon_fp64.cpp',
             'L3_cache_920/mesh_upi_avx512_asymm_read_L3_neon_fp64.cpp',
             'L3_cache_920/mesh_upi_avx2_write_only_neon_fp64.cpp',
