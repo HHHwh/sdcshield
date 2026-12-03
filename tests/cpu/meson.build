@@ -1298,7 +1298,7 @@ if host_machine.cpu_family() == 'aarch64'
             'fp64/lockless_cmpxchg16b_neon_fp64.cpp',
             # arm_add（现 neon_memcpy_cache）A-class: consumer ALU re-typed to the FP64 pipe
             'fp64/cachebounce_neon_fp64.cpp',
-            'L3_cache_920/llcstress_neon_fp64.cpp',
+            'L3_cache_920/llcstress_ddr_512m_neon_fp64.cpp',
             'L3_cache_920/l3_execute_neon_fp64.cpp',
             'fp64/mem_disambig_alu_neon_fp64.cpp',
             'fp64/store_visibility_cross_class_neon_fp64.cpp',
