@@ -1063,7 +1063,7 @@ if host_machine.cpu_family() == 'aarch64'
             'neon_memcpy_cache/cache_stress_memcpy_2_neon.cpp',
             'neon_memcpy_cache/flushed_memcpy_neon.cpp',
             'neon_memcpy_cache/flushed_memcpy_bis_neon.cpp',
-            'L3_cache_920/llcstress_neon.cpp',
+            'L3_cache_920/llcstress_ddr_256m_neon.cpp',
             'L3_cache_920/llc_randomized_load_neon.cpp',
             'L3_cache_920/llc_uniform_load_neon.cpp',
             'L3_cache_920/l3_execute_neon.cpp',
@@ -1298,7 +1298,7 @@ if host_machine.cpu_family() == 'aarch64'
             'fp64/lockless_cmpxchg16b_neon_fp64.cpp',
             # arm_add（现 neon_memcpy_cache）A-class: consumer ALU re-typed to the FP64 pipe
             'fp64/cachebounce_neon_fp64.cpp',
-            'L3_cache_920/llcstress_neon_fp64.cpp',
+            'L3_cache_920/llcstress_ddr_512m_neon_fp64.cpp',
             'L3_cache_920/l3_execute_neon_fp64.cpp',
             'fp64/mem_disambig_alu_neon_fp64.cpp',
             'fp64/store_visibility_cross_class_neon_fp64.cpp',
@@ -1310,7 +1310,9 @@ if host_machine.cpu_family() == 'aarch64'
             #（现 neon_memcpy_cache）NEON twins; see that directory's README.
             'L3_cache_920/llc_randomized_load_neon_fp64.cpp',
             'L3_cache_920/llc_uniform_load_neon_fp64.cpp',
-            'L3_cache_920/memcpy_l3_cache_size_neon_fp64.cpp',
+            # 2026-12-03: retired the redundant memcpy_l3_cache_size_neon_fp64
+            # copy twin; its slot now carries the dynamic L3-total-fill test.
+            'L3_cache_920/l3_total_fill_neon_fp64.cpp',
             'L3_cache_920/mesh_upi_avx2_read_L3_neon_fp64.cpp',
             'L3_cache_920/mesh_upi_avx512_asymm_read_L3_neon_fp64.cpp',
             'L3_cache_920/mesh_upi_avx2_write_only_neon_fp64.cpp',
