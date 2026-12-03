@@ -1063,7 +1063,7 @@ if host_machine.cpu_family() == 'aarch64'
             'neon_memcpy_cache/cache_stress_memcpy_2_neon.cpp',
             'neon_memcpy_cache/flushed_memcpy_neon.cpp',
             'neon_memcpy_cache/flushed_memcpy_bis_neon.cpp',
-            'L3_cache_920/llcstress_neon.cpp',
+            'L3_cache_920/llcstress_ddr_256m_neon.cpp',
             'L3_cache_920/llc_randomized_load_neon.cpp',
             'L3_cache_920/llc_uniform_load_neon.cpp',
             'L3_cache_920/l3_execute_neon.cpp',

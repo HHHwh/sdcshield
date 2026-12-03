@@ -1,17 +1,18 @@
-/*  llcstress_neon — NEON variant of tests/cpu/cache/llcstress.cpp
- *  (same-day NEON pass; original untouched).
+/*  llcstress_ddr_256m_neon — NEON 256MB DDR variant of
+ *  tests/cpu/L3_cache_920/llcstress.cpp (reworked from the redundant
+ *  64MB NEON twin, 2026-12-03).
  *
- *  The random LLC roaming is unchanged (64 MB shared window, larger
- *  than LLC — low hit rates, replacement-policy pressure), but the
- *  stress pair is now a 16-byte NEON load-modify-store: each thread
- *  owns every uint32x4 slot congruent to cpu (mod 1024) — one vector
- *  per 16 KB band — and roams random bands doing vld1q_u32 /
- *  vaddq_u32(+1) / vst1q_u32 on its own slot.  The slot itself IS
- *  the persistent golden (only its owner writes it); the register
- *  local is the independent second copy, compared in the read-back —
- *  a lost or corrupted vector store shows exactly like the scalar
- *  original's read-back mismatch.  Same-slot races are impossible by
- *  the interleave; adjacent lines stay cross-thread (false-sharing
+ *  The random roaming chassis is unchanged, but the shared window is
+ *  now 256 MB — larger than the TOTAL L3 of every lab fleet node
+ *  (0105/0201/0202 96MB, 0101/0103/0203 128MB, 0102 192MB,
+ *  0104 224MB) — so the working set cannot be L3-resident and the
+ *  stress is served by DDR.  Each thread owns every uint32x4 slot
+ *  congruent to cpu (mod 512) — one vector per 8 KB band — and roams
+ *  random bands doing vld1q_u32 / vaddq_u32(+1) / vst1q_u32 on its
+ *  own slot.  The slot itself IS the persistent golden (only its
+ *  owner writes it); the register local is the independent second
+ *  copy, compared in the read-back.  Same-slot races are impossible
+ *  by the interleave; adjacent lines stay cross-thread (false-sharing
  *  cadence preserved).
  */
 #include "sandstone.h"
@@ -28,7 +29,7 @@ static inline void st_vec(uint32_t *a, uint32x4_t v) {
     __asm__ volatile("str %q0, [%1]" :: "w"(v), "r"(a) : "memory");
 }
 
-static constexpr size_t LLSN_MEM_SIZE  = 64ULL * 1024 * 1024;  /* 64 MB  */
+static constexpr size_t LLSN_MEM_SIZE  = 256ULL * 1024 * 1024; /* 256 MB DDR */
 /* 2026-11-18 L3-capability rework (twin of the scalar parent's):
  * STRIDE_V 1024 -> 512 so a thread's own-slot footprint is 8192 lines
  * (512 KB = the private L2 boundary, parent parity), plus a DELAYED
@@ -41,9 +42,9 @@ static constexpr size_t LLSN_MEM_SIZE  = 64ULL * 1024 * 1024;  /* 64 MB  */
  * unaffected either way. */
 static constexpr size_t LLSN_STRIDE_V  = 512;    /* uint32x4 slots per band */
 static constexpr size_t LLSN_BANDS     = LLSN_MEM_SIZE / 16 / LLSN_STRIDE_V;
-static constexpr uint64_t LLSN_SWEEP_EVERY = 65536;
+static constexpr uint64_t LLSN_SWEEP_EVERY = 8 * LLSN_BANDS; /* same 8 visits/band cadence as the 64MB parent */
 
-static int llcstress_neon_init(struct test *test) {
+static int llcstress_ddr_256m_neon_init(struct test *test) {
     /* throwing-new OOM follows the repo T10 convention (cf.
      * gemm_cdouble_dynamic_square): bad_alloc -> clean SKIP. */
     std::vector<uint8_t> *mem;
@@ -52,20 +53,20 @@ static int llcstress_neon_init(struct test *test) {
         mem->resize(LLSN_MEM_SIZE);
     } catch (const std::bad_alloc &) {
         delete mem;
-        log_skip(RuntimeSkipCategory, "memory: %s 64MB window", test->id);
+        log_skip(RuntimeSkipCategory, "memory: %s 256MB window", test->id);
         return EXIT_SKIP;
     }
     test->data = mem;
     return EXIT_SUCCESS;
 }
 
-static int llcstress_neon_cleanup(struct test *test) {
+static int llcstress_ddr_256m_neon_cleanup(struct test *test) {
     delete static_cast<std::vector<uint8_t> *>(test->data);
     test->data = nullptr;
     return EXIT_SUCCESS;
 }
 
-static int llcstress_neon_run(struct test *test, int cpu) {
+static int llcstress_ddr_256m_neon_run(struct test *test, int cpu) {
     auto *mem = static_cast<std::vector<uint8_t> *>(test->data);
     uint32_t *base = reinterpret_cast<uint32_t *>(mem->data());
 
@@ -101,7 +102,7 @@ static int llcstress_neon_run(struct test *test, int cpu) {
             uint32x4_t mem_v = ld_vec(slot);
             uint32x4_t diff = veorq_u32(mem_v, c);
             if (vmaxvq_u32(diff) != 0) {
-                report_fail_msg("llcstress_neon: slot read-back mismatch "
+                report_fail_msg("llcstress_ddr_256m_neon: slot read-back mismatch "
                                 "(band %zu): mem {%u,%u,%u,%u} vs expected "
                                 "{%u,%u,%u,%u} (lost/corrupted NEON store)",
                                 band,
@@ -123,7 +124,7 @@ static int llcstress_neon_run(struct test *test, int cpu) {
             uint32x4_t c = vld1q_u32(counts.data() + b * 4);
             uint32x4_t diff = veorq_u32(mem_v, c);
             if (vmaxvq_u32(diff) != 0) {
-                report_fail_msg("llcstress_neon: delayed re-verification "
+                report_fail_msg("llcstress_ddr_256m_neon: delayed re-verification "
                                 "mismatch (band %zu): mem {%u,%u,%u,%u} vs "
                                 "expected {%u,%u,%u,%u} (L3-resident "
                                 "corruption)", b,
@@ -139,11 +140,11 @@ static int llcstress_neon_run(struct test *test, int cpu) {
     return EXIT_SUCCESS;
 }
 
-DECLARE_TEST(llcstress_neon, "High-frequency random LLC roaming over 64MB with per-thread uint32x4 interleave slots: NEON vld1q/vaddq/vst1q RMW + immediate read-back verify PLUS delayed re-verification sweep against the per-band counts shadow (L3-path, 2026-11-18 rework) (ARM64)")
+DECLARE_TEST(llcstress_ddr_256m_neon, "High-frequency random roaming over a 256MB shared DDR window (larger than every fleet node's total L3: 96-224MB) with per-thread uint32x4 interleave slots: NEON vld1q/vaddq/vst1q RMW + immediate read-back verify PLUS delayed element-exact re-verification sweep (ARM64)")
     .groups = DECLARE_TEST_GROUPS(&group_math),
-    .test_init = llcstress_neon_init,
-    .test_run = llcstress_neon_run,
-    .test_cleanup = llcstress_neon_cleanup,
+    .test_init = llcstress_ddr_256m_neon_init,
+    .test_run = llcstress_ddr_256m_neon_run,
+    .test_cleanup = llcstress_ddr_256m_neon_cleanup,
     .fracture_loop_count = -1,   /* never fracture (arm_add convention) */
     .quality_level = TEST_QUALITY_PROD
 END_DECLARE_TEST
