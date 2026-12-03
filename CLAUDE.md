@@ -120,6 +120,12 @@ PKG_CONFIG_PATH=./third-party/eigen5 meson setup builddir --buildtype=release
                                                #               全核流式 RMW 4MiB/线程 + 冷校验）
                                                #               → 本机（SVE1-256）2026-11-27 实测
                                                #               808/820/828。
+                                               #   +0105 突变族 6 件（12-03，ARMv8.2-A 鲲鹏
+                                               #               920/泰山 v110 突变：LSU 转发/伪共享
+                                               #               +LSE/跨簇 seqlock、NEON v8.2 ISA/
+                                               #               亚正规 FTZ/长窗耦合）→ firestorm
+                                               #               no-SVE 本机 2026-12-03 实测
+                                               #               624/634/638（前基线 618/628/632）。
                                                # full dated chain: README「测试用例与检测能力」
 ./builddir/sdcshield -e zstd19 -t 5000        # one test, 5 s, all CPUs
 ./builddir/sdcshield -e zstd19 -t 5000 -n 1   # single-threaded (deterministic)
