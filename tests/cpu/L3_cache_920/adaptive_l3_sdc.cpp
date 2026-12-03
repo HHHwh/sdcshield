@@ -30,9 +30,10 @@
  *   COPY        memcpy_l3_cache_size.cpp / _neon / _neon_fp64
  *               (1.5xL3 window, random L3-scale blocks, 0x5A poison,
  *                full memcmp)
- *   RMW         llcstress.cpp / llcstress_neon.cpp / _neon_fp64
- *               (64MB shared window, band-interleaved per-thread
- *                slots, immediate read-back + delayed sweep)
+ *   RMW         llcstress.cpp / llcstress_ddr_256m_neon.cpp /
+ *               llcstress_ddr_512m_neon_fp64.cpp
+ *               (64MB/256MB/512MB shared windows, band-interleaved
+ *                per-thread slots, immediate read-back + delayed sweep)
  *   FETCH       l3_execute.cpp / _neon / _neon_fp64
  *               (dc civac + ic ivau refetch of a noinline ALU kernel,
  *                init-style golden snapshot, bit compare)
@@ -207,8 +208,8 @@ static inline float64x2_t al3_ldr_q_f64(const double *addr) {
     __asm__ volatile ("ldr %q0, [%1]" : "=w"(v) : "r"(addr) : "memory");
     return v;
 }
-/* RMW vector slot access — BOTH directions asm (llcstress_neon: an
- * intrinsic vst1q->vld1q pair on the same address gets store-transformed
+/* RMW vector slot access — BOTH directions asm (llcstress_ddr_256m_neon:
+ * an intrinsic vst1q->vld1q pair on the same address gets store-transformed
  * + load-forwarded by GCC; asm cannot be) */
 static inline uint32x4_t al3_ld_vec(const uint32_t *a) {
     uint32x4_t v;
