@@ -80,6 +80,7 @@ struct alignas(64) WorkerTrack {
     uint64_t ops;
     std::atomic<int> tid;
     std::atomic<int> active;
+    uint64_t commits[KREPRO_SHARDS];
     uint64_t proc_reads;
     uint64_t futex_waits;
     uint64_t migrations_requested;
@@ -390,6 +391,7 @@ static int kernel_repro_run(struct test *test, int cpu)
             sh->seq++;
             sh->checksum = sh->seq * 0x9E3779B97F4A7C15ULL;
             pthread_mutex_unlock(&sh->mtx);
+            ++wk.commits[shard_idx];
 
             /* 2. Futex wait/wake triggering kernel futex_wait_queue + __schedule + ttwu */
             sh->futex_word.store(0U, std::memory_order_release);
@@ -522,10 +524,13 @@ static int kernel_repro_cleanup(struct test *test)
         return ret;
 
     if (st->abort_flag.load(std::memory_order_relaxed) == 0) {
+        uint64_t expected[KREPRO_SHARDS]{};
         uint64_t requested = 0, succeeded = 0, cross_node = 0;
         uint64_t ops = 0, waits = 0;
         for (int cpu = 0; cpu < st->nthreads; ++cpu) {
             auto &wk = st->workers[cpu];
+            for (int i = 0; i < KREPRO_SHARDS; ++i)
+                expected[i] += wk.commits[i];
             requested += wk.migrations_requested;
             succeeded += wk.migrations_succeeded;
             cross_node += wk.cross_node_observed;
@@ -543,10 +548,12 @@ static int kernel_repro_cleanup(struct test *test)
         }
         for (int i = 0; i < KREPRO_SHARDS; ++i) {
             KernelShard *sh = &st->shards[i];
-            if (sh->magic != KREPRO_MAGIC || sh->checksum != (sh->seq * 0x9E3779B97F4A7C15ULL)) {
-                log_error("%s: cleanup shard %d corrupted (magic=0x%016lX seq=%lu)",
-                          st->test_name, i, static_cast<unsigned long>(sh->magic),
-                          static_cast<unsigned long>(sh->seq));
+            uint64_t expected_sum = expected[i] * 0x9E3779B97F4A7C15ULL;
+            if (sh->magic != KREPRO_MAGIC || std::memcmp(&sh->seq, &expected[i], sizeof(sh->seq)) ||
+                std::memcmp(&sh->checksum, &expected_sum, sizeof(sh->checksum))) {
+                log_error("%s: cleanup shard %d corrupted (magic=%#" PRIx64 " seq=%" PRIu64
+                          " committed=%" PRIu64 " sum=%#" PRIx64 " expected_sum=%#" PRIx64 ")",
+                          st->test_name, i, sh->magic, sh->seq, expected[i], sh->checksum, expected_sum);
                 ret = EXIT_FAILURE;
                 break;
             }
