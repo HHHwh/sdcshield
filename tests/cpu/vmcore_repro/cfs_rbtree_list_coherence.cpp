@@ -1084,7 +1084,9 @@ static int cfs_rbtree_run(struct test *test, int cpu)
         return EXIT_FAILURE;
 
     uint64_t ops = 0;
-    uint64_t rng = 0xD1342543DE82EF95ULL ^ (static_cast<uint64_t>(cpu + 1) * 0x9E3779B97F4A7C15ULL);
+    uint64_t rng = random64();
+    if (rng == 0)
+        rng = 1;  // xorshift64 has a fixed point at zero.
     const int numa_stride = std::max(1, st->num_rqs / 4);
     const uint64_t batch_limit = 512ULL;
 
@@ -1129,7 +1131,16 @@ static int cfs_rbtree_cleanup(struct test *test)
         return ret;
 
     if (st->abort_flag.load(std::memory_order_relaxed) == 0) {
+        uint64_t operations = 0;
+        uint64_t migrations = 0;
         uint64_t total_nr = 0;
+        for (int cpu = 0; cpu < st->nthreads; ++cpu)
+            operations += st->local_ops[static_cast<size_t>(cpu) * 8];
+        if (st->selftest != SELFTEST_OFF) {
+            log_error("%s: selftest %s", st->test_name, st->inject_armed.load() ?
+                      "did not trigger" : "fault was injected but not detected");
+            ret = EXIT_FAILURE;
+        }
         for (int c = 0; c < st->num_rqs; ++c) {
             SimCfsRq *rq = &st->rqs[c];
             if (!validate_cfs_rq_locked(st, rq, nullptr, -1, "cleanup")) {
@@ -1137,7 +1148,9 @@ static int cfs_rbtree_cleanup(struct test *test)
                 break;
             }
             total_nr += rq->nr_running;
+            migrations += rq->migrations;
         }
+        log_info("%s: operations=%" PRIu64 " migrations=%" PRIu64, st->test_name, operations, migrations);
         if (ret == EXIT_SUCCESS && total_nr != static_cast<uint64_t>(st->total_nodes)) {
             log_error("%s: cleanup conservation mismatch sum(nr_running)=%lu != total_nodes=%d",
                       st->test_name, static_cast<unsigned long>(total_nr), st->total_nodes);
