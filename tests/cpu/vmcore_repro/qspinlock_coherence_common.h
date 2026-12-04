@@ -130,6 +130,8 @@ struct QspinSharedState {
     int orphan_ms;
     std::atomic<int> abort_flag;
     std::atomic<int> inject_armed;
+    std::atomic<int> observed_signature;
+    std::atomic<int> tail_setup_stage;
     std::atomic<int> active_cs;
     std::atomic<int> pacemaker_stop;
     pthread_t pacemaker_thread;
@@ -374,6 +376,8 @@ static bool check_ghost_or_stall(QspinSharedState *st, int cpu, uint64_t t_entry
                        holder == QSPIN_NO_HOLDER && active == 0;
     const bool injected_unlock = ghost && st->selftest == SELFTEST_UNLOCK_LOSS &&
                                  st->inject_armed.load(std::memory_order_acquire) == 0;
+    if (injected_unlock)
+        st->observed_signature.store(SELFTEST_UNLOCK_LOSS, std::memory_order_release);
     st->abort_flag.store(1, std::memory_order_release);
     arm64_sev();
 
@@ -420,6 +424,9 @@ static bool qspin_acquire(QspinSharedState *st, int cpu)
             /* Lock is held (locked=1), no pending, no tail -> claim pending */
             if (do_cas32<Mode>(&lock->val, Q_LOCKED_VAL,
                                Q_LOCKED_VAL | Q_PENDING_VAL) == Q_LOCKED_VAL) {
+                if (st->selftest == SELFTEST_TAIL_LOSS && cpu == 1 &&
+                    st->tail_setup_stage.load(std::memory_order_relaxed) == 1)
+                    st->tail_setup_stage.store(2, std::memory_order_release);
                 /* Wait for holder to clear locked byte */
                 uint32_t spins = 0;
                 t_window = now_ns();
@@ -474,6 +481,9 @@ static bool qspin_acquire(QspinSharedState *st, int cpu)
     if (!injected_tail_loss)
         old_tail_hi = do_xchg_tail16<Mode>(&lock->tail_hi, my_tail_hi);
 
+    if (st->selftest == SELFTEST_TAIL_LOSS && cpu == 2 &&
+        st->tail_setup_stage.load(std::memory_order_relaxed) == 2)
+        st->tail_setup_stage.store(3, std::memory_order_release);
 
     if (old_tail_hi != 0U) {
         uint32_t old_tail = static_cast<uint32_t>(old_tail_hi) << 16;
@@ -489,6 +499,9 @@ static bool qspin_acquire(QspinSharedState *st, int cpu)
         }
         QspinMcsNode *prev = get_qnode(st, prev_cpu, prev_idx);
         __atomic_store_n(&prev->next, node, __ATOMIC_RELEASE);
+        if (st->selftest == SELFTEST_TAIL_LOSS && cpu == 3 &&
+            st->tail_setup_stage.load(std::memory_order_relaxed) == 3)
+            st->tail_setup_stage.store(4, std::memory_order_release);
         arm64_sev();
 
         // Count overtakes only after our tail and predecessor link have been published.
@@ -526,6 +539,9 @@ static bool qspin_acquire(QspinSharedState *st, int cpu)
                             ((final_val & Q_TAIL_MASK) == 0U ||
                              final_epoch - arrival_epoch > static_cast<uint64_t>(st->nthreads) + 4ULL) &&
                             checked_baton(st, cpu, node) == 0U) {
+                            if (st->selftest == SELFTEST_TAIL_LOSS &&
+                                !st->inject_armed.load(std::memory_order_acquire))
+                                st->observed_signature.store(SELFTEST_TAIL_LOSS, std::memory_order_release);
                             st->abort_flag.store(1, std::memory_order_release);
                             arm64_sev();
                             dump_lock_line(st, cpu, "ORPHAN_MCS_WAITER", now_ns() - t_entry, node);
@@ -769,6 +785,8 @@ static int common_init(struct test *test, const char *name)
 
     st->abort_flag.store(0, std::memory_order_relaxed);
     st->inject_armed.store(st_mode != SELFTEST_OFF ? 1 : 0, std::memory_order_relaxed);
+    st->tail_setup_stage.store(0, std::memory_order_relaxed);
+    st->observed_signature.store(SELFTEST_OFF, std::memory_order_relaxed);
     st->active_cs.store(0, std::memory_order_relaxed);
     st->pacemaker_stop.store(0, std::memory_order_relaxed);
     st->pacemaker_started = false;
@@ -791,6 +809,26 @@ static int common_init(struct test *test, const char *name)
     return EXIT_SUCCESS;
 }
 
+// Establish one owner, one pending waiter, one published tail and one lost successor
+// before letting ordinary traffic resume. Without this ordering, a fifth waiter
+// could overwrite the predecessor link and turn this injection into a different fault.
+static bool await_tail_setup(QspinSharedState *st, int cpu, int stage)
+{
+    const uint64_t start = now_ns();
+    while (st->tail_setup_stage.load(std::memory_order_acquire) < stage) {
+        if (st->abort_flag.load(std::memory_order_relaxed))
+            return false;
+        if (now_ns() - start > static_cast<uint64_t>(st->stall_ms) * 1000000ULL) {
+            st->abort_flag.store(1, std::memory_order_release);
+            arm64_sev();
+            report_fail_msg("%s: tail_loss setup incomplete on cpu %d waiting for stage %d (at %d)",
+                            st->test_name, cpu, stage, st->tail_setup_stage.load());
+        }
+        __asm__ volatile("yield");
+    }
+    return true;
+}
+
 template <AtomicsMode Mode>
 static int common_run(struct test *test, int cpu)
 {
@@ -799,6 +837,8 @@ static int common_run(struct test *test, int cpu)
         return EXIT_FAILURE;
 
     uint64_t local_ops = 0;
+    if (st->selftest == SELFTEST_TAIL_LOSS && !await_tail_setup(st, cpu, cpu < 4 ? cpu : 5))
+        return EXIT_FAILURE;
     const uint64_t batch_limit = 2048ULL;
     const int effective_hold = (st->selftest == SELFTEST_TAIL_LOSS && st->hold_iters == 0)
                                    ? 64
@@ -852,6 +892,8 @@ static int common_run(struct test *test, int cpu)
             }
 
             if (st->line->magic != QSPIN_MAGIC) {
+                if (st->selftest == SELFTEST_MAGIC && !st->inject_armed.load(std::memory_order_acquire))
+                    st->observed_signature.store(SELFTEST_MAGIC, std::memory_order_release);
                 __atomic_store_n(&st->line->holder_cpu, QSPIN_NO_HOLDER, __ATOMIC_RELAXED);
                 st->active_cs.fetch_sub(1, std::memory_order_acq_rel);
                 st->abort_flag.store(1, std::memory_order_release);
@@ -862,12 +904,24 @@ static int common_run(struct test *test, int cpu)
                                 st->test_name, cpu);
             }
 
+            if (st->selftest == SELFTEST_TAIL_LOSS && local_ops == 1) {
+                if (cpu == 0) {
+                    st->tail_setup_stage.store(1, std::memory_order_release);
+                    if (!await_tail_setup(st, cpu, 4))
+                        break;
+                } else if (cpu == 2) {
+                    st->tail_setup_stage.store(5, std::memory_order_release);
+                }
+            }
             for (int h = 0; h < effective_hold; ++h)
                 __asm__ volatile("yield" ::: "memory");
 
             __atomic_store_n(&st->line->holder_cpu, QSPIN_NO_HOLDER, __ATOMIC_RELAXED);
             st->active_cs.fetch_sub(1, std::memory_order_acq_rel);
             qspin_release(st, cpu);
+            if (st->selftest == SELFTEST_TAIL_LOSS && local_ops == 1 && cpu < 2 &&
+                !await_tail_setup(st, cpu, 5))
+                break;
         }
     } while (!st->abort_flag.load(std::memory_order_relaxed) && test_time_condition(test));
 
@@ -888,6 +942,13 @@ static int common_cleanup(struct test *test)
         pthread_join(st->pacemaker_thread, nullptr);
     }
 
+    if (st->selftest != SELFTEST_OFF &&
+        st->observed_signature.load(std::memory_order_acquire) != st->selftest) {
+        log_error("%s: selftest %d incomplete: %s", st->test_name, st->selftest,
+                  st->inject_armed.load(std::memory_order_acquire) ? "injection did not trigger" :
+                  "injection triggered but expected signature was not observed");
+        ret = EXIT_FAILURE;
+    }
     if (st->abort_flag.load(std::memory_order_acquire) == 0) {
         if (st->line->holder_cpu != QSPIN_NO_HOLDER || st->active_cs.load() != 0) {
             log_error("%s: holder or active critical section remains after join", st->test_name);
