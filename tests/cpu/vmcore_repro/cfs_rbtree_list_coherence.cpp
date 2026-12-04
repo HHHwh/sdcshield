@@ -38,6 +38,7 @@
 #include <cstring>
 #include <new>
 #include <unistd.h>
+#include <vector>
 
 namespace {
 
@@ -108,6 +109,8 @@ struct alignas(64) CfsSharedState {
     std::atomic<int> inject_armed;
     SimCfsRq *rqs;
     SimCfsNode *nodes;
+    // Indexed by physical slot and protected by the same rq locks as the node.
+    std::vector<uint64_t> expected_vruntime;
     uint64_t *local_ops;
 };
 
@@ -703,6 +706,13 @@ static bool validate_cfs_rq_locked(CfsSharedState *st, SimCfsRq *rq, SimCfsRq *p
                               static_cast<unsigned long>(epoch));
                 return invalid("RB_NODE_INVARIANT", msg);
             }
+            const uint64_t expected = st->expected_vruntime[index];
+            if (std::memcmp(&cn->vruntime, &expected, sizeof(expected)) != 0) {
+                char msg[160];
+                std::snprintf(msg, sizeof(msg), "%s node=%" PRIu64 " vruntime=%" PRIu64
+                              " expected=%" PRIu64, phase, cn->node_id, cn->vruntime, expected);
+                return invalid("CFS_VRUNTIME_MISMATCH", msg);
+            }
             cn->seen_epoch = epoch;
             rb_count++;
             if (rb_count > static_cast<uint32_t>(st->total_nodes)) {
@@ -862,7 +872,9 @@ static bool local_cfs_churn_step(CfsSharedState *st, int worker_cpu, int rq_idx,
 
         validate_cfs_rq_locked(st, rq, nullptr, worker_cpu, "local_mid_dequeued");
 
-        node->vruntime += 1ULL + (xorshift64(rng) & 7ULL);
+        const uint64_t delta = 1ULL + (xorshift64(rng) & 7ULL);
+        node->vruntime += delta;
+        st->expected_vruntime[node - st->nodes] += delta;
 
         bool skip_rb = false;
         if (rq->nr_running == 0U && st->selftest == SELFTEST_RB_LOSS &&
@@ -933,6 +945,7 @@ static bool load_balance_migrate_step(CfsSharedState *st, int worker_cpu, int sr
 
         node->owner_cpu = dst->cpu_id;
         node->vruntime += 2ULL;
+        st->expected_vruntime[node - st->nodes] += 2ULL;
         node->queued = 1U;
         dst->nr_running++;
 
@@ -1004,6 +1017,7 @@ static int cfs_rbtree_init(struct test *test)
     st->num_rqs = (nth == 1) ? 4 : nth;
     st->entities_per_cpu = epc;
     st->total_nodes = st->num_rqs * epc;
+    st->expected_vruntime.resize(st->total_nodes);
     st->selftest = st_mode;
     st->abort_flag.store(0, std::memory_order_relaxed);
     st->inject_armed.store(st_mode != SELFTEST_OFF ? 1 : 0, std::memory_order_relaxed);
@@ -1049,6 +1063,7 @@ static int cfs_rbtree_init(struct test *test)
             SimCfsNode *n = &st->nodes[idx];
             n->node_id = static_cast<uint64_t>(idx + 1);
             n->vruntime = static_cast<uint64_t>(j * 16 + c);
+            st->expected_vruntime[idx] = static_cast<uint64_t>(j * 16 + c);
             n->owner_cpu = static_cast<uint32_t>(c);
             n->queued = 1U;
             n->magic = CFS_NODE_MAGIC;
