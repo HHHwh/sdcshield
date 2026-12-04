@@ -81,7 +81,9 @@ struct alignas(64) WorkerTrack {
     std::atomic<int> tid;
     std::atomic<int> active;
     uint64_t commits[KREPRO_SHARDS];
-    uint64_t proc_reads;
+    uint64_t proc_self_reads;
+    uint64_t proc_peer_reads;
+    uint64_t proc_peer_exits;
     uint64_t futex_waits;
     uint64_t migrations_requested;
     uint64_t migrations_succeeded;
@@ -93,7 +95,6 @@ struct alignas(64) KernelReproState {
     int nthreads;
     int selftest;
     int stall_ms;
-    int max_sys_cpu;
     bool expect_cross_node;
     std::vector<std::vector<int>> migration_targets;
     std::atomic<int> abort_flag;
@@ -122,7 +123,7 @@ static int parse_selftest(const char *s, const char *name)
 }
 
 static bool validate_proc_stat_buf(const char *buf, size_t len, int expected_tid,
-                                   int max_sys_cpu, char *err, size_t err_len)
+                                   char *err, size_t err_len)
 {
     if (len == 0 || buf[len] != '\0') {
         std::snprintf(err, err_len, "empty/unterminated /proc stat");
@@ -147,7 +148,7 @@ static bool validate_proc_stat_buf(const char *buf, size_t len, int expected_tid
     while (*p == ' ')
         ++p;
     const char state = *p;
-    if (!std::strchr("RSDTtWXZPI", state)) {
+    if (!state || !std::strchr("RSDTtWXZPI", state)) {
         std::snprintf(err, err_len, "unexpected task state '%c' (0x%02x)",
                       std::isprint(static_cast<unsigned char>(state)) ? state : '?',
                       static_cast<unsigned int>(static_cast<unsigned char>(state)));
@@ -156,29 +157,25 @@ static bool validate_proc_stat_buf(const char *buf, size_t len, int expected_tid
 
     /* Field #3 is state, #39 is last executed CPU (36 space-separated integers after state) */
     ++p;
-    long fields[40];
-    int nfields = 0;
-    while (*p && nfields < 40) {
+    long last_cpu = -1;
+    for (int field = 4; field <= 39; ++field) {
         while (*p == ' ')
             ++p;
-        if (!*p || *p == '\n')
-            break;
         char *next = nullptr;
-        fields[nfields++] = std::strtol(p, &next, 10);
-        if (next == p)
-            break;
+        long value = std::strtol(p, &next, 10);
+        if (next == p || (*next && *next != ' ' && *next != '\n')) {
+            std::snprintf(err, err_len, "invalid/truncated /proc stat at field %d", field);
+            return false;
+        }
+        if (field == 39)
+            last_cpu = value;
         p = next;
     }
-    if (nfields < 37) {
-        std::snprintf(err, err_len, "truncated /proc stat (%d fields after state)", nfields);
-        return false;
-    }
-    long last_cpu = fields[35]; /* field #39 (1-based: 1=pid,2=comm,3=state -> +36th -> index 35) */
-    if (last_cpu < 0 || last_cpu > static_cast<long>(max_sys_cpu + 64)) {
-        std::snprintf(err, err_len, "invalid processor cpu=%ld in /proc stat", last_cpu);
-        return false;
-    }
-    return true;
+    for (int i = 0; i < device_count(); ++i)
+        if (device_info[i].cpu_number == last_cpu)
+            return true;
+    std::snprintf(err, err_len, "processor cpu=%ld outside selected slice", last_cpu);
+    return false;
 }
 
 static void check_peer_watchdogs(KernelReproState *st, int cpu, uint64_t now_ns)
@@ -242,10 +239,8 @@ static int kernel_repro_init(struct test *test)
     st->stall_ms = stall_ms;
     st->inject_armed.store(st_mode != SELFTEST_OFF, std::memory_order_relaxed);
     // device_info is restricted to this child slice. test_init itself is pinned to one CPU.
-    st->max_sys_cpu = std::max(0L, sysconf(_SC_NPROCESSORS_CONF));
     st->migration_targets.resize(device_count());
     for (int i = 0; i < device_count(); ++i) {
-        st->max_sys_cpu = std::max(st->max_sys_cpu, int(device_info[i].cpu_number));
         auto &targets = st->migration_targets[i];
         if (cross_numa && device_info[i].numa_id >= 0) {
             for (int j = 0; j < device_count(); ++j)
@@ -279,7 +274,16 @@ static int kernel_repro_init(struct test *test)
         new (&st->workers[i]) WorkerTrack{};
 
     for (int i = 0; i < KREPRO_SHARDS; ++i) {
-        pthread_mutex_init(&st->shards[i].mtx, nullptr);
+        int rc = pthread_mutex_init(&st->shards[i].mtx, nullptr);
+        if (rc != 0) {
+            log_skip(OSResourceIssueSkipCategory, "%s: mutex init unavailable: %s", st->test_name, std::strerror(rc));
+            for (int j = 0; j < i; ++j)
+                pthread_mutex_destroy(&st->shards[j].mtx);
+            free(st->shards);
+            free(st->workers);
+            delete st;
+            return EXIT_SKIP;
+        }
         st->shards[i].seq = 0;
         st->shards[i].checksum = 0;
         st->shards[i].magic = KREPRO_MAGIC;
@@ -288,6 +292,82 @@ static int kernel_repro_init(struct test *test)
 
     test->data = st;
     return EXIT_SUCCESS;
+}
+
+// All calls in this helper operate on the worker's private eventfd.
+static void check_eventfd(KernelReproState *st, int efd, int epfd)
+{
+    const uint64_t one = 1;
+    ssize_t written;
+    do {
+        written = write(efd, &one, sizeof(one));
+    } while (written < 0 && errno == EINTR);
+    if (written != sizeof(one)) {
+        st->abort_flag.store(1);
+        report_fail_msg("%s: eventfd write returned %zd (%s)", st->test_name, written,
+                        written < 0 ? std::strerror(errno) : "short write");
+    }
+    epoll_event out{};
+    int ready;
+    do {
+        ready = epoll_wait(epfd, &out, 1, 0);
+    } while (ready < 0 && errno == EINTR);
+    if (ready != 1 || out.events != EPOLLIN || out.data.fd != efd) {
+        st->abort_flag.store(1);
+        report_fail_msg("%s: epoll ready=%d events=%#x fd=%d expected_fd=%d (%s)", st->test_name,
+                        ready, out.events, out.data.fd, efd, ready < 0 ? std::strerror(errno) : "readiness mismatch");
+    }
+    uint64_t drained = 0;
+    ssize_t bytes;
+    do {
+        bytes = read(efd, &drained, sizeof(drained));
+    } while (bytes < 0 && errno == EINTR);
+    if (bytes != sizeof(one) || std::memcmp(&drained, &one, sizeof(one)) != 0) {
+        st->abort_flag.store(1);
+        report_fail_msg("%s: eventfd read bytes=%zd value=%#" PRIx64 " expected=1 (%s)",
+                        st->test_name, bytes, drained, bytes < 0 ? std::strerror(errno) : "data mismatch");
+    }
+}
+
+static void read_task_stat(KernelReproState *st, int cpu, int target)
+{
+    auto &wk = st->workers[cpu];
+    int tid = st->workers[target].tid.load(std::memory_order_relaxed);
+    char path[96];
+    std::snprintf(path, sizeof(path), "/proc/self/task/%d/stat", tid);
+    int fd;
+    do {
+        fd = open(path, O_RDONLY | O_CLOEXEC);
+    } while (fd < 0 && errno == EINTR);
+    auto_fd file(fd);
+    char buf[1024];
+    ssize_t bytes = -1;
+    if (fd >= 0) {
+        do {
+            bytes = read(fd, buf, sizeof(buf) - 1);
+        } while (bytes < 0 && errno == EINTR);
+    }
+    if (bytes <= 0) {
+        int error = bytes < 0 ? errno : 0;
+        if (target != cpu && (bytes == 0 || error == ENOENT || error == ESRCH) &&
+            !st->workers[target].active.load(std::memory_order_acquire)) {
+            ++wk.proc_peer_exits;
+            return;
+        }
+        st->abort_flag.store(1);
+        report_fail_msg("%s: procfs sample unavailable tid=%d during %s (%s)", st->test_name,
+                        tid, fd < 0 ? "open" : "read", bytes == 0 ? "empty read" : std::strerror(error));
+    }
+    buf[bytes] = '\0';
+    char err[160];
+    if (!validate_proc_stat_buf(buf, static_cast<size_t>(bytes), tid, err, sizeof(err))) {
+        st->abort_flag.store(1);
+        report_fail_msg("%s: invalid /proc stat for tid %d on cpu %d: %s", st->test_name, tid, cpu, err);
+    }
+    if (target == cpu)
+        ++wk.proc_self_reads;
+    else
+        ++wk.proc_peer_reads;
 }
 
 static int kernel_repro_run(struct test *test, int cpu)
@@ -390,13 +470,21 @@ static int kernel_repro_run(struct test *test, int cpu)
             }
             sh->seq++;
             sh->checksum = sh->seq * 0x9E3779B97F4A7C15ULL;
-            pthread_mutex_unlock(&sh->mtx);
+            mrc = pthread_mutex_unlock(&sh->mtx);
+            if (mrc != 0) {
+                st->abort_flag.store(1);
+                report_fail_msg("%s: pthread_mutex_unlock failed on worker %d: %s",
+                                st->test_name, cpu, std::strerror(mrc));
+            }
             ++wk.commits[shard_idx];
 
             /* 2. Futex wait/wake triggering kernel futex_wait_queue + __schedule + ttwu */
             sh->futex_word.store(0U, std::memory_order_release);
-            syscall(SYS_futex, reinterpret_cast<uint32_t *>(&sh->futex_word), FUTEX_WAKE_PRIVATE,
-                    1, nullptr, nullptr, 0);
+            if (syscall(SYS_futex, reinterpret_cast<uint32_t *>(&sh->futex_word), FUTEX_WAKE_PRIVATE,
+                        1, nullptr, nullptr, 0) < 0) {
+                st->abort_flag.store(1);
+                report_fail_msg("%s: SYS_futex WAKE failed: %s", st->test_name, std::strerror(errno));
+            }
             if ((b & 7ULL) == 0ULL) {
                 uint32_t expected = 1U;
                 sh->futex_word.store(expected, std::memory_order_release);
@@ -412,31 +500,7 @@ static int kernel_repro_run(struct test *test, int cpu)
                 ++wk.futex_waits;
             }
 
-            /* 3. eventfd + epoll_wait waitqueue spinlock stress */
-            uint64_t val = 1ULL;
-            if (write(efd, &val, sizeof(val)) == static_cast<ssize_t>(sizeof(val))) {
-                struct epoll_event out_ev;
-                int nready = epoll_wait(epfd, &out_ev, 1, 0);
-                if (nready < 0 && errno != EINTR) {
-                    st->abort_flag.store(1, std::memory_order_release);
-
-
-
-                    report_fail_msg("%s: epoll_wait failed on cpu %d: %s",
-                                    st->test_name, cpu, std::strerror(errno));
-                }
-                uint64_t drained = 0;
-                ssize_t drain_rc = read(efd, &drained, sizeof(drained));
-                if (drain_rc < 0 && errno != EAGAIN && errno != EINTR) {
-                    st->abort_flag.store(1, std::memory_order_release);
-
-
-
-                    report_fail_msg("%s: eventfd read failed on cpu %d: %s",
-                                    st->test_name, cpu, std::strerror(errno));
-                }
-            }
-
+            check_eventfd(st, efd, epfd);
 
             if (device_count() > 1 && (b & 3ULL) == 0ULL) {
 
@@ -464,40 +528,15 @@ static int kernel_repro_run(struct test *test, int cpu)
                 cpu_cursor = next;
             }
 
-            /* 5. /proc/self/task/<tid>/stat concurrent kernel task/rq readback */
             if ((b & 15ULL) == 0ULL) {
-                int target_tid = wk.tid.load();
-                if (st->nthreads >= 2) {
-                    int peer = static_cast<int>(random32() % static_cast<uint64_t>(st->nthreads));
-                    if (st->workers[peer].active.load(std::memory_order_acquire) != 0) {
-                        int ptid = st->workers[peer].tid.load(std::memory_order_relaxed);
-                        if (ptid > 0)
-                            target_tid = ptid;
-                    }
+
+                int target = cpu;
+                if ((b & 16ULL) && st->nthreads > 1) {
+                    int peer = (cpu + 1 + random32() % (st->nthreads - 1)) % st->nthreads;
+                    if (st->workers[peer].active.load(std::memory_order_acquire))
+                        target = peer;
                 }
-                char path[96];
-                std::snprintf(path, sizeof(path), "/proc/self/task/%d/stat", target_tid);
-                int pfd = open(path, O_RDONLY | O_CLOEXEC);
-                if (pfd >= 0) {
-                    char pbuf[1024];
-                    ssize_t n = read(pfd, pbuf, sizeof(pbuf) - 1);
-                    close(pfd);
-                    if (n > 0) {
-                        pbuf[n] = '\0';
-                        char perr[160];
-                        if (!validate_proc_stat_buf(pbuf, static_cast<size_t>(n),
-                                                    target_tid, st->max_sys_cpu,
-                                                    perr, sizeof(perr))) {
-                            st->abort_flag.store(1, std::memory_order_release);
-
-
-
-                            report_fail_msg("%s: invalid /proc stat for tid %d on cpu %d: %s",
-                                            st->test_name, target_tid, cpu, perr);
-                        }
-                        wk.proc_reads++;
-                    }
-                }
+                read_task_stat(st, cpu, target);
             }
 
             ++ops;
@@ -526,20 +565,28 @@ static int kernel_repro_cleanup(struct test *test)
     if (st->abort_flag.load(std::memory_order_relaxed) == 0) {
         uint64_t expected[KREPRO_SHARDS]{};
         uint64_t requested = 0, succeeded = 0, cross_node = 0;
-        uint64_t ops = 0, waits = 0;
+        uint64_t self_reads = 0, peer_reads = 0, peer_exits = 0, ops = 0, waits = 0;
         for (int cpu = 0; cpu < st->nthreads; ++cpu) {
             auto &wk = st->workers[cpu];
             for (int i = 0; i < KREPRO_SHARDS; ++i)
                 expected[i] += wk.commits[i];
+            if (!wk.proc_self_reads) {
+                log_error("%s: no valid self procfs samples on worker %d", st->test_name, cpu);
+                ret = EXIT_FAILURE;
+            }
             requested += wk.migrations_requested;
             succeeded += wk.migrations_succeeded;
             cross_node += wk.cross_node_observed;
+            self_reads += wk.proc_self_reads;
+            peer_reads += wk.proc_peer_reads;
+            peer_exits += wk.proc_peer_exits;
             ops += wk.ops;
             waits += wk.futex_waits;
         }
         log_info("%s: ops=%" PRIu64 " futex_waits=%" PRIu64 " migration_requests=%" PRIu64
-                 " migration_successes=%" PRIu64 " observed_cross_node=%" PRIu64,
-                 st->test_name, ops, waits, requested, succeeded, cross_node);
+                 " migration_successes=%" PRIu64 " observed_cross_node=%" PRIu64
+                 " self_proc_reads=%" PRIu64 " peer_proc_reads=%" PRIu64 " exited_peers=%" PRIu64,
+                 st->test_name, ops, waits, requested, succeeded, cross_node, self_reads, peer_reads, peer_exits);
         if (requested != succeeded || (device_count() > 1 && !succeeded) ||
             (st->expect_cross_node && !cross_node)) {
             log_error("%s: migration coverage incomplete (selected CPUs=%d, cross-node required=%d)",
