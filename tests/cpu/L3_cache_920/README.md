@@ -1,20 +1,21 @@
-# L3_cache_920 —— 鲲鹏 920 L3 检测精选（2026-11-17/18 L3 审计 + 能力改造 + element-exact 收口）
+# L3_cache_920 —— 鲲鹏 920 L3 检测精选（2026-11-17/18 L3 审计 + 能力改造 + element-exact 收口；2026-12-03 DDR/L3 总量扩展）
 
-本目录收纳在本机（鲲鹏 920，分布式 L3 = **24MB/24 核簇**，框架 cache-info
-与 sysfs 双源一致）真正具备 **L3 数据/指令完整性检测能力** 的用例。
+本目录收纳在八节点实测的鲲鹏 920/0xd02 家族（分布式 L3：**24MB/24 核簇、
+32MB/32 核簇、56MB/32 核簇**；整机 96–224MB，框架 cache-info 与 sysfs
+双源一致）真正具备 **L3 数据/指令完整性检测能力** 的用例。
 2026-11-18 能力改造（用户指令："原版是 x86 语义，改成本机能检测 L3"）后，
 审计 14 件全部合格入夹；同日 element-exact 收口（检视裁决）将全部校验点
 统一为**逐元素精确比对**。
 
 ## 收录判据（两条件缺一不可）
 
-1. **工作集为 L3 尺度**（动态探测簇 L3，或 4MB 共享数组 ∈ (L2 512KB, 簇 L3 24MB)）
+1. **工作集为 L3 尺度**（动态探测簇 L3：24/32/56MB；4MB 共享数组 ∈ (L2, 簇 L3)；或按整机 L3 总量 96–224MB 填充）
 2. **校验点经存储层级重读、逐元素精确比对**（element-exact golden 副本
    逐 lane/逐字比较、延迟复验、跨核读者全量重读——而非 store-buffer
    立即转发回读，**也非 sum/reduce 聚合**：仓库铁律禁止聚合校验，
    保和类损坏（置换/对换/steering）对和值不可见、对逐元素比对可见）
 
-## 收录用例（30 件 = 标量 14 + NEON 孪生 5 + FP64 孪生 10 + adaptive 1，2026-11-18 统一归位 + 复制体退役）
+## 收录用例（30 件 = 标量 14 + NEON 孪生 5 + FP64 孪生 10 + adaptive 1，2026-12-03 DDR/L3 总量改造后净件数不变）
 
 **复制路径（2）**——L3 尺度块 memcpy + memcmp 全量重读：
 - `memcpy_l3_cache_size`（libc 路径）、`memcpy_l3_cache_size_neon`（vld1q/vst1q 流）
@@ -41,11 +42,21 @@
 - `l3_execute`——dc civac 逐出 L2（到 PoC）→ ic ivau 重取指由 **L3 供数**，init 快照位级比对
 - `l3_execute_neon` / `l3_execute_neon_fp64`——同机制，NEON/FP64 计算核
 
-**随机/步长压力 + L3 校验（7，2026-11-18 改造 + element-exact 收口）**：
-- `llcstress`（+`_neon`、`_neon_fp64`）——64MB 窗随机压力 + 每 65536 存储的
-  全槽位延迟复验（影子比对，slot 粒度）
+**随机/步长压力 + L3/DDR 校验（7，2026-11-18 改造 + 2026-12-03 DDR 双档）**：
+- `llcstress`——64MB 标量窗随机压力 + 每 8×bands 存储的全槽延迟复验
+- `llcstress_ddr_256m_neon`——256MB 共享 DDR 窗（大于八节点整机 L3 总量
+  96–224MB），每线程 uint32x4 交错独占槽 + NEON RMW + 延迟 element-exact
+  全槽复验
+- `llcstress_ddr_512m_neon_fp64`——512MB 共享 DDR 窗（≈2.29× 最大整机 L3
+  总量），f64x2 交错独占槽 + 延迟 element-exact 全槽复验
 - `llc_randomized_load` / `llc_uniform_load`（各 +`_neon`、`_neon_fp64`）——
-  24MB 动态窗压力 + 周期稠密 element-exact golden 扫（逐元素比对）
+  24MB 动态簇窗压力 + 周期稠密 element-exact golden 扫（逐元素比对）
+
+**L3 总量填充（1，2026-12-03 新增，替换退役的 FP64 拷贝孪生）**：
+- `l3_total_fill_neon_fp64`——init 扫描 sysfs 每 CPU `cache/index3`，按
+  cache id/shared_cpu_list 去重求和得到整机 L3 总量（本机 96MB/4 实例；
+  0101/0103/0203 128MB；0102 192MB；0104 224MB），f64x2 交错槽随机漫游 +
+  延迟 element-exact 全槽复验；sysfs 无 L3 条目时诚实 SKIP。
 
 **自适应编队（1）**：
 - `adaptive_l3_sdc`——21-combo 轮换底盘（seq/rand/stride/read/write/copy/rmw/fetch
@@ -67,22 +78,55 @@
   （同一物理缺陷同时翻转两份副本的对应位）——与全仓 byte-identical memcmp
   黄金模式同款边界；golden 副本与数据在不同缓存行/不同分配，共模概率极低
 - llcstress 延迟复验中刚重写的尾部槽位停留 L2（混合服务，源码注记）
+- `llcstress_ddr_256m_neon` / `llcstress_ddr_512m_neon_fp64` 的共享窗口
+  固定 256MB/512MB，在八节点上均大于整机 L3 总量（96–224MB），延迟复验
+  由 DDR 供数；单块共享窗口 + 每线程 per-band 影子（≤1MB×线程数），
+  29GB 小内存节点亦安全
+- `l3_total_fill_neon_fp64` 的总量必须取 sysfs 全机视角：test child 内
+  `restrict_topology()` 会把 `device_info` 限到选中范围，`-n 1` 时实测
+  只见单簇 24MB；sysfs 每 CPU `cache/index3` 去重求和才是 96–224MB
+  整机总量。sysfs 缺失时 SKIP，不回退 8MB 冒充总量
 - write_only avx2 版簇内并发 >6 线程时聚合超切片（流式为主，源码注记）
 - SVE 孪生不随迁（`tests/cpu/sve/mesh/` 按其自身组织）
-- **NEON/FP64 孪生已统一迁入本目录（2026-11-18 用户指令）+ 4 件复制体
-  退役（同日检视裁决，见上）**：现存 NEON 孪生 5 件
+- **NEON/FP64 孪生已统一迁入本目录（2026-11-18 用户指令）+ 复制体
+  退役（同日及 2026-12-03 检视裁决）**：现存 NEON 孪生 5 件
   （`memcpy_l3_cache_size_neon`、`llc_{randomized,uniform}_load_neon`、
-  `llcstress_neon`、`l3_execute_neon`）+ FP64 孪生 10 件
-  （`l3_execute_neon_fp64`、`llcstress_neon_fp64`、
-  `memcpy_l3_cache_size_neon_fp64`、`llc_{randomized,uniform}_load_neon_fp64`、
+  `llcstress_ddr_256m_neon`、`l3_execute_neon`）+ FP64 孪生 10 件
+  （`l3_execute_neon_fp64`、`llcstress_ddr_512m_neon_fp64`、
+  `l3_total_fill_neon_fp64`、`llc_{randomized,uniform}_load_neon_fp64`、
+  `memcpy_l3_cache_size_neon_fp64` 已由 `l3_total_fill_neon_fp64` 替换、
   `mesh_upi_{avx2_read_L3,avx512_asymm_read_L3,avx2,sse,avx512_asymm}_write_only*`
   的 neon_fp64 5 件）。标量 ↔ NEON ↔ FP64 三种数据通路 × 读/写/复制/指令
   四路径——30 件全在本目录（adaptive_l3_sdc 另计）
 
+## 八节点 L3/DDR 标定（2026-12-03 SSH 实测）
+
+| 节点 | 机型 | CPU part | 在线核 | L2/核 | L3/簇×簇 | L3 总量 | L1D/核 | NUMA | 内存 | SVE |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 0101 | TG225 A1 | 0xd01 | 128 | 512K | 32M×4 | 128M | 64K | 4 | 29G | 无 |
+| 0102 | R240K V2 | 0xd01 | 192 | 512K | 24M×8 | 192M | 64K | 8 | 754G | 无 |
+| 0103 | TaiShan 2280 | 0xd01 | 128 | 512K | 32M×4 | 128M | 64K | 4 | 30G | 无 |
+| 0104 | J353 G3 | 0xd02 | 128（127 在线） | 1.25M | 56M×4 | 224M | 64K | 4 | 61G | SVE1 VL=256 |
+| 0105 | TG225 B1 | 0xd01 | 96 | 512K | 24M×4 | 96M | 64K | 4 | 1006G | 无 |
+| 0201 | TG225 B1 | 0xd01 | 96 | 512K | 24M×4 | 96M | 64K | 2 | 29G | 无 |
+| 0202 | Hengshan TS02F-F30 | 0xd01 | 96 | 512K | 24M×4 | 96M | 64K | 4 | 313G | 无 |
+| 0203 | TG225 B1 | 0xd01 | 126（128 物理） | 512K | 32M×4 | 128M | 64K | 4 | 381G | 无 |
+
+- 256MB DDR 共享窗 > 八节点全部整机 L3 总量；512MB ≈ 最大总量 224MB 的
+  2.29 倍；`l3_total_fill_neon_fp64` 按各节点总量（96/128/192/224MB）动态分配。
+- 0104 是唯一 SVE1 机型（VL=256），但本目录用例均为 NEON/标量基线，无
+  SVE 门控，八个节点全部可原生执行。
+- 0104 的 224MB 档由该机 sysfs 实测（`L3_total_bytes=234881024`，
+  4×56MB）推导；新二进制未在 0104 实跑。本机 0105 实跑
+  `window 100663296 bytes from 4 unique L3 instances` 验证了解析与窗口路径。
+
 ## x86-64
 
-注册面与测试 ID 不变（mesh 族 x86 走 `#else` 干净 SKIP；退役的 4 件
-FP64 复制体从注册面移除——它们从未提供独立检测面）。
+本目录新增/改名件只注册在 `tests/cpu/meson.build` 的 aarch64 守卫列表，
+x86-64 构建与测试面零变化；mesh 族 x86 仍走 `#else` 干净 SKIP。2026-12-03
+三件 ID/语义改造：`llcstress_neon` → `llcstress_ddr_256m_neon`、
+`llcstress_neon_fp64` → `llcstress_ddr_512m_neon_fp64`、退役
+`memcpy_l3_cache_size_neon_fp64` 并由 `l3_total_fill_neon_fp64` 替换。
 
 ## adaptive_l3_sdc —— 本目录的自适应前门（2026-11-18）
 
