@@ -1042,6 +1042,29 @@ if host_machine.cpu_family() == 'aarch64'
     )
 endif
 
+# vmcore_repro/ —— 基于 /home/sdc/wangxu/qiling-vmcore 现网鲲鹏 920 vmcore
+# 病机解剖新增的 5 项差分/内核等价复现测试：
+#   - qspinlock_lse_coherence / qspinlock_llsc_coherence：32-bit qspinlock
+#     混合位宽（1B/2B/4B）与 MCS qnode 一致性差分（Case 2/3/13 孤立 waiter & 幽灵锁）
+#   - sched_rq_curr_coherence：rq->curr 8B 指针残留与 3 级 cgroup SE 根失配
+#     （Case 1/6/7/8/11 find_matching_se + Case 10 !se->on_rq / 位翻转）
+#   - cfs_rbtree_list_coherence：CFS rb_root_cached + cfs_tasks 双向链表
+#     跨 CPU double_rq_lock 迁移一致性（Case 4/5/9/20261103rbcx & sanxia）
+#   - kernel_sched_qspin_repro（BETA）：跨 NUMA 迁移 + futex + epoll + /proc
+#     实核态路径压测（支持 -n 1 与全核并行，恢复线程亲和性掩码）。
+# 全组仅 aarch64 构建，x86-64 参考集完全不受影响。
+if host_machine.cpu_family() == 'aarch64'
+    tests_set_base.add(
+        files(
+            'vmcore_repro/qspinlock_lse_coherence.cpp',
+            'vmcore_repro/qspinlock_llsc_coherence.cpp',
+            'vmcore_repro/sched_rq_curr_coherence.cpp',
+            'vmcore_repro/cfs_rbtree_list_coherence.cpp',
+            'vmcore_repro/kernel_sched_qspin_repro.cpp',
+        )
+    )
+endif
+
 # neon_memcpy_cache/（原 arm_add/，2026-11-19 目录改名）—— 2026-11-02 用户规格 10 测试中查重后落地的 7 个（3 个已存在
 # 不重复实现：atomic_simd_128/256_unaligned、spinlock_unaligned）。
 # A 组 5 个 = str 失效故障报告五维探针（跨域写可见性 / 三层回读丢写 /
