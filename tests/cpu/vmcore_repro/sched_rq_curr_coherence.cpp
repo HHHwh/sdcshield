@@ -148,6 +148,20 @@ static inline void arm64_dmb_ish()
 #endif
 }
 
+/* Spin-loop relaxation hint for every arch this file can compile on
+ * (the meson build only selects it on aarch64, but the file keeps its
+ * per-arch fallbacks self-consistent). */
+static inline void cpu_relax()
+{
+#if defined(__aarch64__)
+    __asm__ volatile("yield");
+#elif defined(__x86_64__) || defined(__i386__)
+    __asm__ volatile("pause");
+#else
+    std::atomic_signal_fence(std::memory_order_seq_cst);
+#endif
+}
+
 template <typename T>
 static inline void raw_str_ptr(T * volatile *addr, T *val)
 {
@@ -248,7 +262,7 @@ static bool rq_lock(SchedShared *st, SimRq *rq)
         if (st->abort_flag.load(std::memory_order_relaxed) != 0)
             return false;
         if ((++spins & 0x3FFU) == 0U)
-            __asm__ volatile("yield");
+            cpu_relax();
     }
     return true;
 }
@@ -256,7 +270,11 @@ static bool rq_lock(SchedShared *st, SimRq *rq)
 static inline void rq_unlock(SimRq *rq)
 {
 #ifdef __aarch64__
-    /* Match Linux queued_spin_unlock() 8-bit stlrb release semantics */
+    /* Match Linux queued_spin_unlock() 8-bit stlrb release semantics.
+     * The store clears the FIRST byte of the 32-bit lock word — only the
+     * little-endian byte lane holds the 0/1 mutex state. */
+    static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__,
+                  "stlrb unlock targets the little-endian mutex byte");
     volatile auto *lp = reinterpret_cast<volatile uint8_t *>(&rq->lock);
     __asm__ volatile("stlrb wzr, [%x[p]]" : : [p] "r"(lp) : "memory");
 #else
