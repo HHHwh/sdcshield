@@ -529,15 +529,16 @@ static bool wakeup_migrate_step(SchedShared *st, int worker_cpu, int dst_cpu,
     /* Immediate coherence check against previous rq->curr before migration mutates T */
     if (cand->last_cpu >= 0 && cand->last_cpu < st->num_rqs) {
         SimRq *prev_rq = &st->rqs[cand->last_cpu];
-        if (raw_ldr_ptr(&prev_rq->curr) == cand) {
-            if (rq_lock(st, prev_rq)) {
-                if (raw_ldr_ptr(&prev_rq->curr) == cand) {
-                    fail_with_rq(st, prev_rq, worker_cpu, true,
-                                 "STALE_PREV_RQ_CURR_AFTER_SLEEP", cand,
-                                 "previous cpu rq->curr still aliases claimed sleeping task");
-                }
-                rq_unlock(prev_rq);
-            }
+        SimTask *first = raw_ldr_ptr(&prev_rq->curr);
+        if (first == cand && rq_lock(st, prev_rq)) {
+            // The claim remains ours throughout. No legal wake can reinstall cand between reads.
+            SimTask *locked = raw_ldr_ptr(&prev_rq->curr);
+            char detail[192];
+            std::snprintf(detail, sizeof(detail), "claimed sleeping task=%p first_curr=%p locked_curr=%p",
+                          static_cast<void *>(cand), static_cast<void *>(first), static_cast<void *>(locked));
+            fail_with_rq(st, prev_rq, worker_cpu, true,
+                         locked == cand ? "STALE_PREV_RQ_CURR_AFTER_SLEEP" : "TRANSIENT_PREV_RQ_CURR_READ",
+                         cand, detail);
         }
     }
 
