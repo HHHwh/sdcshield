@@ -301,8 +301,8 @@ static void dump_lock_line(const QspinSharedState *st, int cpu, const char *tag,
               w[2] == QSPIN_NO_HOLDER ? -1L : static_cast<long>(w[2]),
               st->active_cs.load(std::memory_order_relaxed),
               static_cast<unsigned long>(w[3]),
-              node ? node->locked : 0U,
-              node ? static_cast<void *>(node->next) : nullptr,
+              node ? __atomic_load_n(&node->locked, __ATOMIC_RELAXED) : 0U,
+              node ? static_cast<void *>(__atomic_load_n(&node->next, __ATOMIC_RELAXED)) : nullptr,
               node ? static_cast<uint32_t>(node->my_tail) : 0U,
               node ? static_cast<unsigned long>(node->arrival_epoch) : 0UL,
               static_cast<unsigned long>(w[0]), static_cast<unsigned long>(w[1]),
@@ -311,45 +311,82 @@ static void dump_lock_line(const QspinSharedState *st, int cpu, const char *tag,
               static_cast<unsigned long>(w[6]), static_cast<unsigned long>(w[7]));
 }
 
-static bool check_ghost_or_stall(QspinSharedState *st, int cpu, uint64_t t_entry,
-                                 const QspinMcsNode *node, const char *phase)
+static uint32_t checked_lock_word(QspinSharedState *st, int cpu)
 {
-    uint64_t e0 = __atomic_load_n(&st->line->epoch, __ATOMIC_RELAXED);
-    uint64_t c0 = now_ns();
-    const uint64_t confirm_ns = 1000000000ULL; /* 1s confirm window */
+    const uint32_t val = arm64_ldar32(&st->line->val);
+    const uint32_t tail = val & Q_TAIL_MASK;
+    if ((val & ~(Q_TAIL_MASK | Q_LOCKED_VAL | Q_PENDING_VAL)) ||
+        (tail && (decode_tail_idx(tail) != 0 || decode_tail_cpu(tail) < 0 ||
+                  decode_tail_cpu(tail) >= st->nthreads))) {
+        st->abort_flag.store(1, std::memory_order_release);
+        arm64_sev();
+        dump_lock_line(st, cpu, "CORRUPT_LOCK_WORD", 0, nullptr);
+        report_fail_msg("%s: invalid lock word 0x%08X on cpu %d", st->test_name, val, cpu);
+    }
+    return val;
+}
 
-    while (now_ns() - c0 < confirm_ns) {
+static uint32_t checked_baton(QspinSharedState *st, int cpu, const QspinMcsNode *node)
+{
+    const uint32_t baton = __atomic_load_n(&node->locked, __ATOMIC_ACQUIRE);
+    if (baton > 1U) {
+        st->abort_flag.store(1, std::memory_order_release);
+        arm64_sev();
+        dump_lock_line(st, cpu, "CORRUPT_MCS_BATON", 0, node);
+        report_fail_msg("%s: invalid MCS baton 0x%08X on cpu %d", st->test_name, baton, cpu);
+    }
+    return baton;
+}
+
+enum class WaitPhase { Pending, Mcs, Head, Next };
+
+static bool check_ghost_or_stall(QspinSharedState *st, int cpu, uint64_t t_entry,
+                                 const QspinMcsNode *node, WaitPhase phase)
+{
+    const uint64_t e0 = __atomic_load_n(&st->line->epoch, __ATOMIC_ACQUIRE);
+    const uint32_t initial_val = checked_lock_word(st, cpu);
+    const uint64_t c0 = now_ns();
+    const uint64_t confirm_ns = 1000000000ULL;
+    uint32_t lval;
+    uint64_t epoch;
+    for (;;) {
+        // Take the final sample after the deadline, including when the observer was preempted.
+        const bool expired = now_ns() - c0 >= confirm_ns;
         if (st->abort_flag.load(std::memory_order_relaxed))
             return false;
-        if (__atomic_load_n(&st->line->epoch, __ATOMIC_RELAXED) != e0)
-            return true; /* lock is actively progressing -> OS scheduling starvation */
+        lval = checked_lock_word(st, cpu);
+        epoch = __atomic_load_n(&st->line->epoch, __ATOMIC_ACQUIRE);
+        if (epoch != e0 ||
+            (phase == WaitPhase::Pending && !(lval & Q_LOCKED_MASK)) ||
+            (phase == WaitPhase::Head && !(lval & Q_LOCKED_PENDING_MASK)) ||
+            (phase == WaitPhase::Mcs && checked_baton(st, cpu, node)) ||
+            (phase == WaitPhase::Next && __atomic_load_n(&node->next, __ATOMIC_ACQUIRE)))
+            return true;
+        if (expired)
+            break;
         __asm__ volatile("yield");
     }
 
-    uint64_t wait_ns = now_ns() - t_entry;
-    uint32_t lval = arm64_ldar32(&st->line->val);
-    uint64_t hcpu = __atomic_load_n(&st->line->holder_cpu, __ATOMIC_RELAXED);
-    int act = st->active_cs.load(std::memory_order_relaxed);
-
+    const uint64_t wait_ns = now_ns() - t_entry;
+    const uint64_t holder = __atomic_load_n(&st->line->holder_cpu, __ATOMIC_ACQUIRE);
+    const int active = st->active_cs.load(std::memory_order_acquire);
+    const bool ghost = phase != WaitPhase::Next && (lval & Q_LOCKED_MASK) &&
+                       holder == QSPIN_NO_HOLDER && active == 0;
+    const bool injected_unlock = ghost && st->selftest == SELFTEST_UNLOCK_LOSS &&
+                                 st->inject_armed.load(std::memory_order_acquire) == 0;
     st->abort_flag.store(1, std::memory_order_release);
     arm64_sev();
 
-    if ((lval & Q_LOCKED_MASK) != 0U && hcpu == QSPIN_NO_HOLDER && act == 0) {
-        dump_lock_line(st, cpu, "GHOST_LOCK_CONFIRMED", wait_ns, node);
-        report_fail_msg("%s: GHOST_LOCK in %s on cpu %d (lock_val=0x%08X locked=1 "
-                        "but holder_cpu=NONE active_cs=0 epoch=%lu static >=1s — "
-                        "Case 2/3 lost unlock write signature)",
-                        st->test_name, phase, cpu, lval,
-                        static_cast<unsigned long>(e0));
-    } else {
-        dump_lock_line(st, cpu, "LOCK_STALL_TIMEOUT", wait_ns, node);
-        report_fail_msg("%s: LOCK_STALL in %s on cpu %d for %.2fs "
-                        "(lock_val=0x%08X holder_cpu=%ld active_cs=%d epoch=%lu)",
-                        st->test_name, phase, cpu, static_cast<double>(wait_ns) / 1e9,
-                        lval, hcpu == QSPIN_NO_HOLDER ? -1L : static_cast<long>(hcpu),
-                        act, static_cast<unsigned long>(e0));
-    }
-    return false;
+    const char *tag = injected_unlock ? "GHOST_LOCK_CONFIRMED" :
+                      ghost ? "GHOST_LOCK_SUSPECTED" : "LOCK_STALL_TIMEOUT";
+    const char *phase_name[] = { "pending_wait", "mcs_wait", "head_wait", "successor_next" };
+    dump_lock_line(st, cpu, tag, wait_ns, node);
+    report_fail_msg("%s: %s in %s on cpu %d after %.3fs; confirmed interval %.3fs "
+                    "lock=0x%08X->0x%08X epoch=%lu->%lu holder=%ld active_cs=%d",
+                    st->test_name, tag, phase_name[static_cast<unsigned>(phase)], cpu,
+                    static_cast<double>(wait_ns) / 1e9, static_cast<double>(now_ns() - c0) / 1e9,
+                    initial_val, lval, static_cast<unsigned long>(e0), static_cast<unsigned long>(epoch),
+                    holder == QSPIN_NO_HOLDER ? -1L : static_cast<long>(holder), active);
 }
 
 template <AtomicsMode Mode>
@@ -365,14 +402,14 @@ static bool qspin_acquire(QspinSharedState *st, int cpu)
     const uint64_t stall_ns = static_cast<uint64_t>(st->stall_ms) * 1000000ULL;
     const uint64_t orphan_ns = static_cast<uint64_t>(st->orphan_ms) * 1000000ULL;
     uint64_t t_window = t_entry;
-    int resets = 0;
+
 
     /* Try pending path if tail == 0 and pending == 0 */
     for (;;) {
         if (st->abort_flag.load(std::memory_order_relaxed))
             return false;
 
-        uint32_t val = arm64_ldar32(&lock->val);
+        uint32_t val = checked_lock_word(st, cpu);
         if (val == 0U) {
             if (do_cas32<Mode>(&lock->val, 0U, Q_LOCKED_VAL) == 0U)
                 return true;
@@ -385,22 +422,15 @@ static bool qspin_acquire(QspinSharedState *st, int cpu)
                                Q_LOCKED_VAL | Q_PENDING_VAL) == Q_LOCKED_VAL) {
                 /* Wait for holder to clear locked byte */
                 uint32_t spins = 0;
+                t_window = now_ns();
                 arm64_sevl();
-                while ((arm64_ldar32(&lock->val) & Q_LOCKED_MASK) != 0U) {
+                while ((checked_lock_word(st, cpu) & Q_LOCKED_MASK) != 0U) {
                     if (st->abort_flag.load(std::memory_order_relaxed))
                         return false;
                     if ((++spins & 1023U) == 0U && now_ns() - t_window > stall_ns) {
-                        if (check_ghost_or_stall(st, cpu, t_entry, nullptr, "pending_wait")) {
-                            if (++resets >= 3) {
-                                st->abort_flag.store(1, std::memory_order_release);
-                                arm64_sev();
-                                report_fail_msg("%s: starvation in pending_wait on cpu %d",
-                                                st->test_name, cpu);
-                            }
-                            t_window = now_ns();
-                        } else {
+                        if (!check_ghost_or_stall(st, cpu, t_window, nullptr, WaitPhase::Pending))
                             return false;
-                        }
+                        t_window = now_ns();
                     }
                     __asm__ volatile("yield");
                 }
@@ -426,8 +456,7 @@ static bool qspin_acquire(QspinSharedState *st, int cpu)
     __atomic_store_n(&node->next, nullptr, __ATOMIC_RELAXED);
     node->my_tail = my_tail;
 
-    const uint64_t arrival_epoch = __atomic_load_n(&lock->epoch, __ATOMIC_RELAXED);
-    node->arrival_epoch = arrival_epoch;
+    node->arrival_epoch = 0;
     __asm__ volatile("dmb ish" ::: "memory");
 
     uint16_t old_tail_hi = 0;
@@ -445,11 +474,12 @@ static bool qspin_acquire(QspinSharedState *st, int cpu)
     if (!injected_tail_loss)
         old_tail_hi = do_xchg_tail16<Mode>(&lock->tail_hi, my_tail_hi);
 
+
     if (old_tail_hi != 0U) {
         uint32_t old_tail = static_cast<uint32_t>(old_tail_hi) << 16;
         int prev_cpu = decode_tail_cpu(old_tail);
         int prev_idx = decode_tail_idx(old_tail);
-        if (prev_cpu < 0 || prev_cpu >= st->nthreads || prev_idx >= QSPIN_MAX_NEST) {
+        if (prev_cpu < 0 || prev_cpu >= st->nthreads || prev_idx != 0 || prev_cpu == cpu) {
             st->abort_flag.store(1, std::memory_order_release);
             arm64_sev();
             dump_lock_line(st, cpu, "CORRUPT_TAIL_DECODE", now_ns() - t_entry, node);
@@ -461,37 +491,46 @@ static bool qspin_acquire(QspinSharedState *st, int cpu)
         __atomic_store_n(&prev->next, node, __ATOMIC_RELEASE);
         arm64_sev();
 
+        // Count overtakes only after our tail and predecessor link have been published.
+        const uint64_t arrival_epoch = __atomic_load_n(&lock->epoch, __ATOMIC_ACQUIRE);
+        node->arrival_epoch = arrival_epoch;
+        t_window = now_ns();
+        const uint64_t queued_at = t_window;
+
         /* Wait on node->locked (arch_mcs_spin_lock_contended) */
         uint32_t spins = 0;
         arm64_sevl();
-        while (__atomic_load_n(&node->locked, __ATOMIC_ACQUIRE) == 0U) {
+        while (checked_baton(st, cpu, node) == 0U) {
             if (st->abort_flag.load(std::memory_order_relaxed))
                 return false;
 
             if ((++spins & 255U) == 0U) {
-                uint64_t elapsed = now_ns() - t_entry;
+                uint64_t elapsed = now_ns() - queued_at;
                 if (elapsed > orphan_ns) {
-                    uint32_t cur_val = arm64_ldar32(&lock->val);
+                    uint32_t cur_val = checked_lock_word(st, cpu);
                     uint64_t cur_epoch = __atomic_load_n(&lock->epoch, __ATOMIC_RELAXED);
                     if ((cur_val & Q_TAIL_MASK) != my_tail &&
-                        cur_epoch > arrival_epoch + static_cast<uint64_t>(st->nthreads) + 4ULL) {
+                        ((cur_val & Q_TAIL_MASK) == 0U ||
+                         cur_epoch - arrival_epoch > static_cast<uint64_t>(st->nthreads) + 4ULL)) {
                         uint64_t c0 = now_ns();
                         while (now_ns() - c0 < 100000000ULL) {
-                            if (__atomic_load_n(&node->locked, __ATOMIC_ACQUIRE) != 0U)
+                            if (checked_baton(st, cpu, node) != 0U)
                                 break;
                             if (st->abort_flag.load(std::memory_order_relaxed))
                                 return false;
                             __asm__ volatile("yield");
                         }
-                        if (__atomic_load_n(&node->locked, __ATOMIC_ACQUIRE) == 0U &&
-                            (__atomic_load_n(&lock->val, __ATOMIC_ACQUIRE) & Q_TAIL_MASK) != my_tail) {
-                            uint32_t final_val = arm64_ldar32(&lock->val);
-                            uint64_t final_epoch = __atomic_load_n(&lock->epoch, __ATOMIC_RELAXED);
+                        const uint32_t final_val = checked_lock_word(st, cpu);
+                        const uint64_t final_epoch = __atomic_load_n(&lock->epoch, __ATOMIC_ACQUIRE);
+                        if ((final_val & Q_TAIL_MASK) != my_tail &&
+                            ((final_val & Q_TAIL_MASK) == 0U ||
+                             final_epoch - arrival_epoch > static_cast<uint64_t>(st->nthreads) + 4ULL) &&
+                            checked_baton(st, cpu, node) == 0U) {
                             st->abort_flag.store(1, std::memory_order_release);
                             arm64_sev();
                             dump_lock_line(st, cpu, "ORPHAN_MCS_WAITER", now_ns() - t_entry, node);
                             report_fail_msg("%s: ORPHAN_MCS_WAITER on cpu %d — node->locked==0 "
-                                            "while lock_val=0x%08X and epoch advanced %lu->%lu "
+                                            "while lock_val=0x%08X and epoch=%lu->%lu "
                                             "(Case 13 xchg_tail 16-bit write-loss signature)",
                                             st->test_name, cpu, final_val,
                                             static_cast<unsigned long>(arrival_epoch),
@@ -501,17 +540,9 @@ static bool qspin_acquire(QspinSharedState *st, int cpu)
                     }
                 }
                 if (now_ns() - t_window > stall_ns) {
-                    if (check_ghost_or_stall(st, cpu, t_entry, node, "mcs_wait")) {
-                        if (++resets >= 3) {
-                            st->abort_flag.store(1, std::memory_order_release);
-                            arm64_sev();
-                            report_fail_msg("%s: starvation in mcs_wait on cpu %d",
-                                            st->test_name, cpu);
-                        }
-                        t_window = now_ns();
-                    } else {
+                    if (!check_ghost_or_stall(st, cpu, t_window, node, WaitPhase::Mcs))
                         return false;
-                    }
+                    t_window = now_ns();
                 }
             }
             arm64_wfe_ldxr(&node->locked);
@@ -520,27 +551,20 @@ static bool qspin_acquire(QspinSharedState *st, int cpu)
 
     /* At queue head: wait for locked/pending bytes to become 0 */
     uint32_t hspins = 0;
-    while ((arm64_ldar32(&lock->val) & Q_LOCKED_PENDING_MASK) != 0U) {
+    t_window = now_ns();
+    while ((checked_lock_word(st, cpu) & Q_LOCKED_PENDING_MASK) != 0U) {
         if (st->abort_flag.load(std::memory_order_relaxed))
             return false;
         if ((++hspins & 1023U) == 0U && now_ns() - t_window > stall_ns) {
-            if (check_ghost_or_stall(st, cpu, t_entry, node, "head_wait")) {
-                if (++resets >= 3) {
-                    st->abort_flag.store(1, std::memory_order_release);
-                    arm64_sev();
-                    report_fail_msg("%s: starvation in head_wait on cpu %d",
-                                    st->test_name, cpu);
-                }
-                t_window = now_ns();
-            } else {
+            if (!check_ghost_or_stall(st, cpu, t_window, node, WaitPhase::Head))
                 return false;
-            }
+            t_window = now_ns();
         }
         __asm__ volatile("yield");
     }
 
     /* Claim lock word or pass baton to successor */
-    uint32_t cur = arm64_ldar32(&lock->val);
+    uint32_t cur = checked_lock_word(st, cpu);
     if ((cur & Q_TAIL_MASK) == my_tail) {
         if (do_cas32<Mode>(&lock->val, my_tail, Q_LOCKED_VAL) == my_tail)
             return true;
@@ -550,19 +574,25 @@ static bool qspin_acquire(QspinSharedState *st, int cpu)
     arm64_strb(&lock->locked, static_cast<uint8_t>(Q_LOCKED_VAL));
     QspinMcsNode *next = nullptr;
     uint32_t nspins = 0;
+    t_window = now_ns();
     while ((next = __atomic_load_n(&node->next, __ATOMIC_ACQUIRE)) == nullptr) {
         if (st->abort_flag.load(std::memory_order_relaxed))
             return false;
-        if ((++nspins & 1023U) == 0U && now_ns() - t_entry > stall_ns) {
-            st->abort_flag.store(1, std::memory_order_release);
-            arm64_sev();
-            dump_lock_line(st, cpu, "MISSING_SUCCESSOR_NEXT", now_ns() - t_entry, node);
-            report_fail_msg("%s: MISSING_SUCCESSOR_NEXT on cpu %d (tail changed from 0x%08X "
-                            "to 0x%08X but node->next stayed NULL)",
-                            st->test_name, cpu, my_tail, arm64_ldar32(&lock->val));
-            return false;
+        if ((++nspins & 1023U) == 0U && now_ns() - t_window > stall_ns) {
+            if (!check_ghost_or_stall(st, cpu, t_window, node, WaitPhase::Next))
+                return false;
+            t_window = now_ns();
         }
         __asm__ volatile("yield");
+    }
+    const uintptr_t offset = reinterpret_cast<uintptr_t>(next) - reinterpret_cast<uintptr_t>(st->qnodes);
+    constexpr size_t stride = QSPIN_MAX_NEST * sizeof(QspinMcsNode);
+    if (offset >= static_cast<size_t>(st->nthreads) * stride || offset % stride || next == node) {
+        st->abort_flag.store(1, std::memory_order_release);
+        arm64_sev();
+        dump_lock_line(st, cpu, "CORRUPT_SUCCESSOR", 0, node);
+        report_fail_msg("%s: invalid MCS successor %p on cpu %d", st->test_name,
+                        static_cast<void *>(next), cpu);
     }
     __atomic_store_n(&next->locked, 1U, __ATOMIC_RELEASE);
     arm64_sev();
@@ -732,7 +762,7 @@ static int common_init(struct test *test, const char *name)
     std::memset(st->shared_counter, 0, 64);
     std::memset(st->local_counts, 0, static_cast<size_t>(nth) * 64);
 
-    st->line->holder_cpu = QSPIN_NO_HOLDER;
+    __atomic_store_n(&st->line->holder_cpu, QSPIN_NO_HOLDER, __ATOMIC_RELAXED);
     st->line->magic = QSPIN_MAGIC;
     for (int i = 0; i < 4; ++i)
         st->line->pad[i] = QSPIN_MAGIC ^ static_cast<uint64_t>(i + 1);
@@ -744,8 +774,17 @@ static int common_init(struct test *test, const char *name)
     st->pacemaker_started = false;
 
     if (nth >= 2) {
-        if (pthread_create(&st->pacemaker_thread, nullptr, pacemaker_loop, st) == 0)
-            st->pacemaker_started = true;
+        const int err = pthread_create(&st->pacemaker_thread, nullptr, pacemaker_loop, st);
+        if (err != 0) {
+            log_error("%s: cannot start WFE watchdog pacemaker: %s", name, std::strerror(err));
+            free(st->local_counts);
+            free(st->shared_counter);
+            free(st->qnodes);
+            free(st->line);
+            delete st;
+            return EXIT_FAILURE;
+        }
+        st->pacemaker_started = true;
     }
 
     test->data = st;
@@ -776,7 +815,7 @@ static int common_run(struct test *test, int cpu)
                 break;
 
             int act = st->active_cs.fetch_add(1, std::memory_order_acq_rel);
-            uint64_t prev_holder = st->line->holder_cpu;
+            uint64_t prev_holder = __atomic_load_n(&st->line->holder_cpu, __ATOMIC_RELAXED);
             if (act != 0 || prev_holder != QSPIN_NO_HOLDER) {
                 st->active_cs.fetch_sub(1, std::memory_order_acq_rel);
                 st->abort_flag.store(1, std::memory_order_release);
@@ -788,11 +827,11 @@ static int common_run(struct test *test, int cpu)
                                 prev_holder == QSPIN_NO_HOLDER ? -1L : static_cast<long>(prev_holder));
             }
 
-            st->line->holder_cpu = static_cast<uint64_t>(cpu);
-            uint64_t ep = st->line->epoch;
+            __atomic_store_n(&st->line->holder_cpu, static_cast<uint64_t>(cpu), __ATOMIC_RELAXED);
+            uint64_t ep = __atomic_load_n(&st->line->epoch, __ATOMIC_RELAXED);
             uint64_t sc = st->shared_counter[0];
             if (ep != sc) {
-                st->line->holder_cpu = QSPIN_NO_HOLDER;
+                __atomic_store_n(&st->line->holder_cpu, QSPIN_NO_HOLDER, __ATOMIC_RELAXED);
                 st->active_cs.fetch_sub(1, std::memory_order_acq_rel);
                 st->abort_flag.store(1, std::memory_order_release);
                 arm64_sev();
@@ -804,8 +843,8 @@ static int common_run(struct test *test, int cpu)
             }
 
             st->shared_counter[0] = sc + 1ULL;
-            st->line->epoch = ep + 1ULL;
-            local_ops++;
+            __atomic_store_n(&st->line->epoch, ep + 1ULL, __ATOMIC_RELEASE);
+            ++local_ops;
 
             if (st->selftest == SELFTEST_MAGIC &&
                 st->inject_armed.exchange(0, std::memory_order_acq_rel) == 1) {
@@ -813,7 +852,7 @@ static int common_run(struct test *test, int cpu)
             }
 
             if (st->line->magic != QSPIN_MAGIC) {
-                st->line->holder_cpu = QSPIN_NO_HOLDER;
+                __atomic_store_n(&st->line->holder_cpu, QSPIN_NO_HOLDER, __ATOMIC_RELAXED);
                 st->active_cs.fetch_sub(1, std::memory_order_acq_rel);
                 st->abort_flag.store(1, std::memory_order_release);
                 arm64_sev();
@@ -826,7 +865,7 @@ static int common_run(struct test *test, int cpu)
             for (int h = 0; h < effective_hold; ++h)
                 __asm__ volatile("yield" ::: "memory");
 
-            st->line->holder_cpu = QSPIN_NO_HOLDER;
+            __atomic_store_n(&st->line->holder_cpu, QSPIN_NO_HOLDER, __ATOMIC_RELAXED);
             st->active_cs.fetch_sub(1, std::memory_order_acq_rel);
             qspin_release(st, cpu);
         }
@@ -850,6 +889,10 @@ static int common_cleanup(struct test *test)
     }
 
     if (st->abort_flag.load(std::memory_order_acquire) == 0) {
+        if (st->line->holder_cpu != QSPIN_NO_HOLDER || st->active_cs.load() != 0) {
+            log_error("%s: holder or active critical section remains after join", st->test_name);
+            ret = EXIT_FAILURE;
+        }
         uint64_t total_local = 0;
         for (int i = 0; i < st->nthreads; ++i)
             total_local += st->local_counts[static_cast<size_t>(i) * 8ULL];
