@@ -106,7 +106,6 @@ struct alignas(64) CfsSharedState {
     int selftest;
     std::atomic<int> abort_flag;
     std::atomic<int> inject_armed;
-    uintptr_t expected_hi_bits;
     SimCfsRq *rqs;
     SimCfsNode *nodes;
     uint64_t *local_ops;
@@ -158,7 +157,7 @@ static inline SimCfsNode *rb_to_node(SimRbNode *r)
 static inline SimCfsNode *list_to_node(SimListHead *lh)
 {
     return reinterpret_cast<SimCfsNode *>(
-        reinterpret_cast<char *>(lh) - offsetof(SimCfsNode, cfs_node));
+        reinterpret_cast<uintptr_t>(lh) - offsetof(SimCfsNode, cfs_node));
 }
 
 static inline bool node_less(const SimCfsNode *a, const SimCfsNode *b)
@@ -266,8 +265,6 @@ static bool is_valid_node_ptr(const CfsSharedState *st, const SimCfsNode *n)
     if (!n)
         return false;
     uintptr_t u = reinterpret_cast<uintptr_t>(n);
-    if ((u & 7ULL) != 0ULL || (u >> 48) != st->expected_hi_bits)
-        return false;
     uintptr_t lo = reinterpret_cast<uintptr_t>(st->nodes);
     uintptr_t hi = reinterpret_cast<uintptr_t>(st->nodes + st->total_nodes);
     if (u < lo || u >= hi)
@@ -280,8 +277,6 @@ static bool is_valid_rb_ptr(const CfsSharedState *st, const SimRbNode *r)
     if (!r)
         return false;
     uintptr_t u = reinterpret_cast<uintptr_t>(r);
-    if ((u >> 48) != st->expected_hi_bits)
-        return false;
     return is_valid_node_ptr(st, reinterpret_cast<const SimCfsNode *>(u - offsetof(SimCfsNode, rb)));
 }
 
@@ -289,8 +284,6 @@ static bool is_valid_rb_ptr(const CfsSharedState *st, const SimRbNode *r)
 static int find_sentinel_rq_idx(const CfsSharedState *st, const SimListHead *lh)
 {
     uintptr_t u = reinterpret_cast<uintptr_t>(lh);
-    if ((u >> 48) != st->expected_hi_bits)
-        return -1;
     uintptr_t base = reinterpret_cast<uintptr_t>(&st->rqs[0].cfs_tasks);
     if (u < base)
         return -1;
@@ -613,14 +606,21 @@ static inline void list_del_init(SimListHead *entry)
 }
 
 /* Full structural invariant validator for CFS RB-tree + cfs_tasks list */
-static void validate_cfs_rq_locked(CfsSharedState *st, SimCfsRq *rq, SimCfsRq *peer_rq,
+static bool validate_cfs_rq_locked(CfsSharedState *st, SimCfsRq *rq, SimCfsRq *peer_rq,
                                    int reporter_cpu, const char *phase)
 {
-    if (rq->magic != CFS_RQ_MAGIC || rq->cpu_id >= static_cast<uint32_t>(st->num_rqs)) {
+    auto invalid = [&](const char *reason, const char *detail) {
+        if (reporter_cpu >= 0)
+            fail_cfs(st, rq, peer_rq, reporter_cpu, reason, detail);
+        dump_cfs_rq(st, rq, reporter_cpu, reason);
+        log_error("%s: %s rq=%td: %s", st->test_name, reason, rq - st->rqs, detail);
+        return false;
+    };
+    if (rq->magic != CFS_RQ_MAGIC || rq->cpu_id != static_cast<uint32_t>(rq - st->rqs)) {
         char msg[160];
         std::snprintf(msg, sizeof(msg), "%s magic=0x%016lX cpu_id=%u",
                       phase, static_cast<unsigned long>(rq->magic), rq->cpu_id);
-        fail_cfs(st, rq, peer_rq, reporter_cpu, "CFS_RQ_HEADER_CORRUPTED", msg);
+        return invalid("CFS_RQ_HEADER_CORRUPTED", msg);
     }
 
     SimRbNode *root = raw_ldr_ptr(&rq->rb_root);
@@ -632,19 +632,23 @@ static void validate_cfs_rq_locked(CfsSharedState *st, SimCfsRq *rq, SimCfsRq *p
         char msg[160];
         std::snprintf(msg, sizeof(msg), "%s nr_running==0 but rb_root=%p rb_leftmost=%p",
                       phase, static_cast<void *>(root), static_cast<void *>(leftmost));
-        fail_cfs(st, rq, peer_rq, reporter_cpu, "RB_NONNULL_ZERO_NR", msg);
+        return invalid("RB_NONNULL_ZERO_NR", msg);
     }
     if (nr > 0U && (root == nullptr || leftmost == nullptr)) {
         char msg[192];
         std::snprintf(msg, sizeof(msg),
                       "%s Mode C (set_next_entity NULL+0x40): nr_running=%u but rb_root=%p rb_leftmost=%p",
                       phase, nr, static_cast<void *>(root), static_cast<void *>(leftmost));
-        fail_cfs(st, rq, peer_rq, reporter_cpu, "RB_EMPTY_NONZERO_NR_RUNNING", msg);
+        return invalid("RB_EMPTY_NONZERO_NR_RUNNING", msg);
     }
 
-    const uint64_t local_seq = (++rq->verify_epoch) & 0x0000FFFFFFFFFFFFULL;
+    // Skip sequence zero on rollover, keeping consecutive epochs distinct.
+    constexpr uint64_t sequence_mask = (uint64_t{1} << 48) - 1;
+    if ((++rq->verify_epoch & sequence_mask) == 0)
+        ++rq->verify_epoch;
+    const uint64_t local_seq = rq->verify_epoch & sequence_mask;
     const uint64_t epoch =
-        (static_cast<uint64_t>(rq->cpu_id + 1U) << 48) | (local_seq ? local_seq : 1ULL);
+        (static_cast<uint64_t>(rq->cpu_id + 1U) << 48) | local_seq;
     uint32_t rb_count = 0;
     SimRbNode *computed_leftmost = nullptr;
 
@@ -652,27 +656,42 @@ static void validate_cfs_rq_locked(CfsSharedState *st, SimCfsRq *rq, SimCfsRq *p
         if (!is_valid_rb_ptr(st, root)) {
             char msg[160];
             std::snprintf(msg, sizeof(msg), "%s corrupted rb_root=%p", phase, static_cast<void *>(root));
-            fail_cfs(st, rq, peer_rq, reporter_cpu, "RB_ROOT_BAD_PTR", msg);
+            return invalid("RB_ROOT_BAD_PTR", msg);
         }
         if (root->parent != nullptr || root->color != RB_BLACK) {
-            fail_cfs(st, rq, peer_rq, reporter_cpu, "RB_ROOT_INVARIANT", phase);
+            return invalid("RB_ROOT_INVARIANT", phase);
         }
 
         struct Frame {
             SimRbNode *node;
             int black_count;
-            uint8_t state;
+            const SimCfsNode *lower;
+            const SimCfsNode *upper;
         };
         Frame stack[64];
         int sp = 0;
         int ref_bh = -1;
-        stack[sp++] = {root, 1, 0};
+        stack[sp++] = {root, 1, nullptr, nullptr};
 
         while (sp > 0) {
             Frame f = stack[--sp];
             SimRbNode *n = f.node;
             SimCfsNode *cn = rb_to_node(n);
 
+            const auto index = cn - st->nodes;
+            if (cn->node_id != static_cast<uint64_t>(index + 1) ||
+                (n->color != RB_RED && n->color != RB_BLACK)) {
+                char msg[160];
+                std::snprintf(msg, sizeof(msg), "%s slot=%td id=%" PRIu64 " color=%u",
+                              phase, index, cn->node_id, n->color);
+                return invalid("RB_NODE_ID_OR_COLOR", msg);
+            }
+            if ((f.lower && !node_less(f.lower, cn)) || (f.upper && !node_less(cn, f.upper))) {
+                char msg[160];
+                std::snprintf(msg, sizeof(msg), "%s node=%" PRIu64 " key=%" PRIu64,
+                              phase, cn->node_id, cn->vruntime);
+                return invalid("RB_BST_ANCESTOR_ORDER", msg);
+            }
             if (cn->magic != CFS_NODE_MAGIC || cn->queued != 1U ||
                 cn->owner_cpu != rq->cpu_id || cn->seen_epoch == epoch) {
                 char msg[192];
@@ -682,12 +701,12 @@ static void validate_cfs_rq_locked(CfsSharedState *st, SimCfsRq *rq, SimCfsRq *p
                               cn->queued, cn->owner_cpu, rq->cpu_id,
                               static_cast<unsigned long>(cn->seen_epoch),
                               static_cast<unsigned long>(epoch));
-                fail_cfs(st, rq, peer_rq, reporter_cpu, "RB_NODE_INVARIANT", msg);
+                return invalid("RB_NODE_INVARIANT", msg);
             }
             cn->seen_epoch = epoch;
             rb_count++;
             if (rb_count > static_cast<uint32_t>(st->total_nodes)) {
-                fail_cfs(st, rq, peer_rq, reporter_cpu, "RB_TREE_CYCLE_OR_OVERFLOW", phase);
+                return invalid("RB_TREE_CYCLE_OR_OVERFLOW", phase);
             }
 
             if (!computed_leftmost || node_less(cn, rb_to_node(computed_leftmost)))
@@ -695,44 +714,38 @@ static void validate_cfs_rq_locked(CfsSharedState *st, SimCfsRq *rq, SimCfsRq *p
 
             if (n->left) {
                 if (!is_valid_rb_ptr(st, n->left) || n->left->parent != n) {
-                    fail_cfs(st, rq, peer_rq, reporter_cpu, "RB_LEFT_PARENT_BROKEN", phase);
+                    return invalid("RB_LEFT_PARENT_BROKEN", phase);
                 }
                 if (n->color == RB_RED && n->left->color == RB_RED) {
-                    fail_cfs(st, rq, peer_rq, reporter_cpu, "RB_RED_RED_VIOLATION", phase);
-                }
-                if (!node_less(rb_to_node(n->left), cn)) {
-                    fail_cfs(st, rq, peer_rq, reporter_cpu, "RB_BST_ORDER_LEFT", phase);
+                    return invalid("RB_RED_RED_VIOLATION", phase);
                 }
                 if (sp >= 64)
-                    fail_cfs(st, rq, peer_rq, reporter_cpu, "RB_DEPTH_OVERFLOW", phase);
-                stack[sp++] = {n->left, f.black_count + (n->left->color == RB_BLACK ? 1 : 0), 0};
+                    return invalid("RB_DEPTH_OVERFLOW", phase);
+                stack[sp++] = {n->left, f.black_count + (n->left->color == RB_BLACK ? 1 : 0), f.lower, cn};
             } else {
                 int leaf_bh = f.black_count + 1;
                 if (ref_bh < 0)
                     ref_bh = leaf_bh;
                 else if (leaf_bh != ref_bh)
-                    fail_cfs(st, rq, peer_rq, reporter_cpu, "RB_BLACK_HEIGHT_MISMATCH", phase);
+                    return invalid("RB_BLACK_HEIGHT_MISMATCH", phase);
             }
 
             if (n->right) {
                 if (!is_valid_rb_ptr(st, n->right) || n->right->parent != n) {
-                    fail_cfs(st, rq, peer_rq, reporter_cpu, "RB_RIGHT_PARENT_BROKEN", phase);
+                    return invalid("RB_RIGHT_PARENT_BROKEN", phase);
                 }
                 if (n->color == RB_RED && n->right->color == RB_RED) {
-                    fail_cfs(st, rq, peer_rq, reporter_cpu, "RB_RED_RED_VIOLATION", phase);
-                }
-                if (!node_less(cn, rb_to_node(n->right))) {
-                    fail_cfs(st, rq, peer_rq, reporter_cpu, "RB_BST_ORDER_RIGHT", phase);
+                    return invalid("RB_RED_RED_VIOLATION", phase);
                 }
                 if (sp >= 64)
-                    fail_cfs(st, rq, peer_rq, reporter_cpu, "RB_DEPTH_OVERFLOW", phase);
-                stack[sp++] = {n->right, f.black_count + (n->right->color == RB_BLACK ? 1 : 0), 0};
+                    return invalid("RB_DEPTH_OVERFLOW", phase);
+                stack[sp++] = {n->right, f.black_count + (n->right->color == RB_BLACK ? 1 : 0), cn, f.upper};
             } else {
                 int leaf_bh = f.black_count + 1;
                 if (ref_bh < 0)
                     ref_bh = leaf_bh;
                 else if (leaf_bh != ref_bh)
-                    fail_cfs(st, rq, peer_rq, reporter_cpu, "RB_BLACK_HEIGHT_MISMATCH", phase);
+                    return invalid("RB_BLACK_HEIGHT_MISMATCH", phase);
             }
         }
     }
@@ -740,14 +753,14 @@ static void validate_cfs_rq_locked(CfsSharedState *st, SimCfsRq *rq, SimCfsRq *p
     if (rb_count != nr) {
         char msg[160];
         std::snprintf(msg, sizeof(msg), "%s rb_count=%u != nr_running=%u", phase, rb_count, nr);
-        fail_cfs(st, rq, peer_rq, reporter_cpu, "RB_COUNT_MISMATCH", msg);
+        return invalid("RB_COUNT_MISMATCH", msg);
     }
 
     if (leftmost != computed_leftmost) {
         char msg[160];
         std::snprintf(msg, sizeof(msg), "%s rb_leftmost=%p != computed_min=%p",
                       phase, static_cast<void *>(leftmost), static_cast<void *>(computed_leftmost));
-        fail_cfs(st, rq, peer_rq, reporter_cpu, "RB_LEFTMOST_MISMATCH", msg);
+        return invalid("RB_LEFTMOST_MISMATCH", msg);
     }
 
     /* Check head->prev first (matches kernel load_balance / detach_tasks backwards scan) */
@@ -759,7 +772,7 @@ static void validate_cfs_rq_locked(CfsSharedState *st, SimCfsRq *rq, SimCfsRq *p
         std::snprintf(msg, sizeof(msg),
                       "%s sanxia cross-rq cfs_tasks splice: rq(%u)->prev points to &rq(%d)->cfs_tasks (%p)",
                       phase, rq->cpu_id, head_prev_sent, static_cast<void *>(head_prev));
-        fail_cfs(st, rq, peer_rq, reporter_cpu, "CROSS_RQ_LIST_SPLICE", msg);
+        return invalid("CROSS_RQ_LIST_SPLICE", msg);
     }
 
     /* Validate cfs_tasks doubly-linked list + cross-RQ sentinel protection (Case 9 & sanxia) */
@@ -775,29 +788,28 @@ static void validate_cfs_rq_locked(CfsSharedState *st, SimCfsRq *rq, SimCfsRq *p
                 std::snprintf(msg, sizeof(msg),
                               "%s sanxia cross-rq cfs_tasks splice: rq(%u) links into &rq(%d)->cfs_tasks (%p)",
                               phase, rq->cpu_id, sent_rq, static_cast<void *>(nxt));
-                fail_cfs(st, rq, peer_rq, reporter_cpu, "CROSS_RQ_LIST_SPLICE", msg);
+                return invalid("CROSS_RQ_LIST_SPLICE", msg);
             }
             if (raw_ldr_ptr(&nxt->prev) != cur) {
                 char msg[160];
                 std::snprintf(msg, sizeof(msg), "%s list tail prev=%p != cur=%p",
                               phase, static_cast<void *>(nxt->prev), static_cast<void *>(cur));
-                fail_cfs(st, rq, peer_rq, reporter_cpu, "CFS_LIST_HALF_UPDATE", msg);
+                return invalid("CFS_LIST_HALF_UPDATE", msg);
             }
             break;
         }
 
-        if (!nxt || (reinterpret_cast<uintptr_t>(nxt) >> 48) != st->expected_hi_bits ||
-            reinterpret_cast<uintptr_t>(nxt) < offsetof(SimCfsNode, cfs_node)) {
+        if (reinterpret_cast<uintptr_t>(nxt) < offsetof(SimCfsNode, cfs_node)) {
             char msg[160];
             std::snprintf(msg, sizeof(msg), "%s corrupted cfs_tasks next=%p", phase, static_cast<void *>(nxt));
-            fail_cfs(st, rq, peer_rq, reporter_cpu, "CFS_LIST_BAD_PTR", msg);
+            return invalid("CFS_LIST_BAD_PTR", msg);
         }
 
         SimCfsNode *cn = list_to_node(nxt);
         if (!is_valid_node_ptr(st, cn)) {
             char msg[160];
             std::snprintf(msg, sizeof(msg), "%s list next=%p outside node pool", phase, static_cast<void *>(nxt));
-            fail_cfs(st, rq, peer_rq, reporter_cpu, "CFS_LIST_OUT_OF_RANGE", msg);
+            return invalid("CFS_LIST_OUT_OF_RANGE", msg);
         }
         if (raw_ldr_ptr(&nxt->prev) != cur) {
             char msg[160];
@@ -805,7 +817,7 @@ static void validate_cfs_rq_locked(CfsSharedState *st, SimCfsRq *rq, SimCfsRq *p
                           "%s Case 9 half-updated list: node=%lu next->prev=%p != cur=%p",
                           phase, static_cast<unsigned long>(cn->node_id),
                           static_cast<void *>(nxt->prev), static_cast<void *>(cur));
-            fail_cfs(st, rq, peer_rq, reporter_cpu, "CFS_LIST_HALF_UPDATE", msg);
+            return invalid("CFS_LIST_HALF_UPDATE", msg);
         }
         if (cn->magic != CFS_NODE_MAGIC || cn->owner_cpu != rq->cpu_id ||
             cn->queued != 1U || cn->seen_epoch != epoch) {
@@ -815,7 +827,7 @@ static void validate_cfs_rq_locked(CfsSharedState *st, SimCfsRq *rq, SimCfsRq *p
                           phase, static_cast<unsigned long>(cn->node_id), cn->owner_cpu,
                           rq->cpu_id, cn->queued, static_cast<unsigned long>(cn->seen_epoch),
                           static_cast<unsigned long>(epoch));
-            fail_cfs(st, rq, peer_rq, reporter_cpu, "CFS_LIST_RB_DESYNC", msg);
+            return invalid("CFS_LIST_RB_DESYNC", msg);
         }
         list_count++;
         cur = nxt;
@@ -825,8 +837,9 @@ static void validate_cfs_rq_locked(CfsSharedState *st, SimCfsRq *rq, SimCfsRq *p
         char msg[160];
         std::snprintf(msg, sizeof(msg), "%s cfs_tasks count=%u != nr_running=%u",
                       phase, list_count, nr);
-        fail_cfs(st, rq, peer_rq, reporter_cpu, "CFS_LIST_COUNT_MISMATCH", msg);
+        return invalid("CFS_LIST_COUNT_MISMATCH", msg);
     }
+    return true;
 }
 
 static bool local_cfs_churn_step(CfsSharedState *st, int worker_cpu, int rq_idx,
@@ -1015,8 +1028,6 @@ static int cfs_rbtree_init(struct test *test)
     std::memset(st->nodes, 0, static_cast<size_t>(st->total_nodes) * sizeof(SimCfsNode));
     std::memset(st->local_ops, 0, static_cast<size_t>(nth) * 64);
 
-    st->expected_hi_bits = reinterpret_cast<uintptr_t>(st->nodes) >> 48;
-
     for (int c = 0; c < st->num_rqs; ++c) {
         SimCfsRq *rq = &st->rqs[c];
         rq->lock.store(0U, std::memory_order_relaxed);
@@ -1106,17 +1117,7 @@ static int cfs_rbtree_cleanup(struct test *test)
         uint64_t total_nr = 0;
         for (int c = 0; c < st->num_rqs; ++c) {
             SimCfsRq *rq = &st->rqs[c];
-            if (rq->magic != CFS_RQ_MAGIC) {
-                log_error("%s: cleanup rq[%d] corrupted magic=0x%016lX",
-                          st->test_name, c, static_cast<unsigned long>(rq->magic));
-                ret = EXIT_FAILURE;
-                break;
-            }
-            if ((rq->nr_running == 0U && (rq->rb_root != nullptr || rq->rb_leftmost != nullptr)) ||
-                (rq->nr_running > 0U && (rq->rb_root == nullptr || rq->rb_leftmost == nullptr))) {
-                log_error("%s: cleanup rq[%d] nr_running=%u desync rb_root=%p rb_leftmost=%p",
-                          st->test_name, c, rq->nr_running,
-                          static_cast<void *>(rq->rb_root), static_cast<void *>(rq->rb_leftmost));
+            if (!validate_cfs_rq_locked(st, rq, nullptr, -1, "cleanup")) {
                 ret = EXIT_FAILURE;
                 break;
             }
