@@ -118,11 +118,18 @@ struct alignas(64) QspinMcsNode {
 };
 static_assert(sizeof(QspinMcsNode) == 64, "QspinMcsNode must be exactly 64 bytes");
 
+struct alignas(64) QspinCounts {
+    uint64_t completed;
+    uint64_t pending;
+    uint64_t queued;
+    uint64_t handoffs;
+};
+
 struct QspinSharedState {
     QspinCacheline *line;
     QspinMcsNode *qnodes; /* QSPIN_MAX_CPUS * QSPIN_MAX_NEST */
     uint64_t *shared_counter;
-    uint64_t *local_counts;
+    QspinCounts *local_counts;
     int nthreads;
     int selftest;
     int hold_iters;
@@ -394,7 +401,7 @@ static bool check_ghost_or_stall(QspinSharedState *st, int cpu, uint64_t t_entry
 }
 
 template <AtomicsMode Mode>
-static bool qspin_acquire(QspinSharedState *st, int cpu)
+static bool qspin_acquire(QspinSharedState *st, int cpu, QspinCounts &counts)
 {
     QspinCacheline *lock = st->line;
 
@@ -444,6 +451,7 @@ static bool qspin_acquire(QspinSharedState *st, int cpu)
                 /* Clear pending and set locked=1 via 16-bit write on [0..1]
                  * without disturbing any concurrent tail in [2..3] */
                 arm64_stlrh(&lock->locked_pending, static_cast<uint16_t>(Q_LOCKED_VAL));
+                ++counts.pending;
                 return true;
             }
             continue;
@@ -582,8 +590,10 @@ static bool qspin_acquire(QspinSharedState *st, int cpu)
     /* Claim lock word or pass baton to successor */
     uint32_t cur = checked_lock_word(st, cpu);
     if ((cur & Q_TAIL_MASK) == my_tail) {
-        if (do_cas32<Mode>(&lock->val, my_tail, Q_LOCKED_VAL) == my_tail)
+        if (do_cas32<Mode>(&lock->val, my_tail, Q_LOCKED_VAL) == my_tail) {
+            ++counts.queued;
             return true;
+        }
     }
 
     /* Successor exists: 8-bit strb sets locked=1, then wait for next ptr */
@@ -611,6 +621,8 @@ static bool qspin_acquire(QspinSharedState *st, int cpu)
                         static_cast<void *>(next), cpu);
     }
     __atomic_store_n(&next->locked, 1U, __ATOMIC_RELEASE);
+    ++counts.queued;
+    ++counts.handoffs;
     arm64_sev();
     return true;
 }
@@ -761,8 +773,8 @@ static int common_init(struct test *test, const char *name)
     st->qnodes = static_cast<QspinMcsNode *>(
         aligned_alloc_safe(64, static_cast<size_t>(nth) * QSPIN_MAX_NEST * sizeof(QspinMcsNode)));
     st->shared_counter = static_cast<uint64_t *>(aligned_alloc_safe(64, 64));
-    st->local_counts = static_cast<uint64_t *>(
-        aligned_alloc_safe(64, static_cast<size_t>(nth) * 64));
+    st->local_counts = static_cast<QspinCounts *>(
+        aligned_alloc_safe(64, static_cast<size_t>(nth) * sizeof(QspinCounts)));
 
     if (!st->line || !st->qnodes || !st->shared_counter || !st->local_counts) {
         free(st->line);
@@ -776,7 +788,7 @@ static int common_init(struct test *test, const char *name)
     std::memset(st->line, 0, sizeof(QspinCacheline));
     std::memset(st->qnodes, 0, static_cast<size_t>(nth) * QSPIN_MAX_NEST * sizeof(QspinMcsNode));
     std::memset(st->shared_counter, 0, 64);
-    std::memset(st->local_counts, 0, static_cast<size_t>(nth) * 64);
+    std::memset(st->local_counts, 0, static_cast<size_t>(nth) * sizeof(QspinCounts));
 
     __atomic_store_n(&st->line->holder_cpu, QSPIN_NO_HOLDER, __ATOMIC_RELAXED);
     st->line->magic = QSPIN_MAGIC;
@@ -836,7 +848,7 @@ static int common_run(struct test *test, int cpu)
     if (!st)
         return EXIT_FAILURE;
 
-    uint64_t local_ops = 0;
+    QspinCounts counts{};
     if (st->selftest == SELFTEST_TAIL_LOSS && !await_tail_setup(st, cpu, cpu < 4 ? cpu : 5))
         return EXIT_FAILURE;
     const uint64_t batch_limit = 2048ULL;
@@ -851,7 +863,7 @@ static int common_run(struct test *test, int cpu)
         for (uint64_t b = 0; b < batch_limit; ++b) {
             if (st->abort_flag.load(std::memory_order_relaxed))
                 break;
-            if (!qspin_acquire<Mode>(st, cpu))
+            if (!qspin_acquire<Mode>(st, cpu, counts))
                 break;
 
             int act = st->active_cs.fetch_add(1, std::memory_order_acq_rel);
@@ -884,7 +896,7 @@ static int common_run(struct test *test, int cpu)
 
             st->shared_counter[0] = sc + 1ULL;
             __atomic_store_n(&st->line->epoch, ep + 1ULL, __ATOMIC_RELEASE);
-            ++local_ops;
+            ++counts.completed;
 
             if (st->selftest == SELFTEST_MAGIC &&
                 st->inject_armed.exchange(0, std::memory_order_acq_rel) == 1) {
@@ -904,7 +916,7 @@ static int common_run(struct test *test, int cpu)
                                 st->test_name, cpu);
             }
 
-            if (st->selftest == SELFTEST_TAIL_LOSS && local_ops == 1) {
+            if (st->selftest == SELFTEST_TAIL_LOSS && counts.completed == 1) {
                 if (cpu == 0) {
                     st->tail_setup_stage.store(1, std::memory_order_release);
                     if (!await_tail_setup(st, cpu, 4))
@@ -919,13 +931,13 @@ static int common_run(struct test *test, int cpu)
             __atomic_store_n(&st->line->holder_cpu, QSPIN_NO_HOLDER, __ATOMIC_RELAXED);
             st->active_cs.fetch_sub(1, std::memory_order_acq_rel);
             qspin_release(st, cpu);
-            if (st->selftest == SELFTEST_TAIL_LOSS && local_ops == 1 && cpu < 2 &&
+            if (st->selftest == SELFTEST_TAIL_LOSS && counts.completed == 1 && cpu < 2 &&
                 !await_tail_setup(st, cpu, 5))
                 break;
         }
     } while (!st->abort_flag.load(std::memory_order_relaxed) && test_time_condition(test));
 
-    st->local_counts[static_cast<size_t>(cpu) * 8ULL] = local_ops;
+    st->local_counts[cpu] = counts;
     return EXIT_SUCCESS;
 }
 
@@ -955,8 +967,17 @@ static int common_cleanup(struct test *test)
             ret = EXIT_FAILURE;
         }
         uint64_t total_local = 0;
-        for (int i = 0; i < st->nthreads; ++i)
-            total_local += st->local_counts[static_cast<size_t>(i) * 8ULL];
+        uint64_t pending = 0, queued = 0, handoffs = 0;
+        for (int i = 0; i < st->nthreads; ++i) {
+            const QspinCounts &counts = st->local_counts[i];
+            total_local += counts.completed;
+            pending += counts.pending;
+            queued += counts.queued;
+            handoffs += counts.handoffs;
+        }
+        log_info("%s: completed=%" PRIu64 " fast=%" PRIu64 " pending=%" PRIu64
+                 " queued=%" PRIu64 " handoffs=%" PRIu64, st->test_name,
+                 total_local, total_local - pending - queued, pending, queued, handoffs);
 
         if (st->shared_counter[0] != total_local) {
             log_error("%s: shared_counter=%lu != sum(local_counts)=%lu (lost update!)",
