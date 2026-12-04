@@ -75,9 +75,25 @@ struct alignas(64) KernelShard {
     uint32_t pad32;
 };
 
+enum WorkerStage { Shard, Futex, Eventfd, Migration, Proc, InjectedStall };
+
+static const char *stage_name(WorkerStage stage)
+{
+    switch (stage) {
+    case Shard: return "shard";
+    case Futex: return "futex";
+    case Eventfd: return "eventfd";
+    case Migration: return "migration";
+    case Proc: return "proc";
+    case InjectedStall: return "injected-stall";
+    }
+    return "unknown";
+}
+
 struct alignas(64) WorkerTrack {
     std::atomic<uint64_t> heartbeat_ns;
-    uint64_t ops;
+    std::atomic<uint64_t> ops;
+    std::atomic<WorkerStage> stage;
     std::atomic<int> tid;
     std::atomic<int> active;
     uint64_t commits[KREPRO_SHARDS];
@@ -99,6 +115,7 @@ struct alignas(64) KernelReproState {
     std::vector<std::vector<int>> migration_targets;
     std::atomic<int> abort_flag;
     std::atomic<int> inject_armed;
+    std::atomic<bool> injection_detected;
     KernelShard *shards;
     WorkerTrack *workers;
 };
@@ -178,26 +195,45 @@ static bool validate_proc_stat_buf(const char *buf, size_t len, int expected_tid
     return false;
 }
 
-static void check_peer_watchdogs(KernelReproState *st, int cpu, uint64_t now_ns)
+struct StallObservation {
+    uint64_t heartbeat;
+    uint64_t first_seen;
+};
+
+static void check_peer_watchdogs(KernelReproState *st, int cpu, uint64_t now_ns,
+                                 uint64_t observer_gap, StallObservation (&observations)[4])
 {
-    if (st->nthreads < 2)
-        return;
     const uint64_t limit_ns = static_cast<uint64_t>(st->stall_ms) * 1000000ULL;
     for (int offset = 1; offset <= 4 && offset < st->nthreads; ++offset) {
         int peer = (cpu + offset) % st->nthreads;
-        if (st->workers[peer].active.load(std::memory_order_acquire) == 0)
+        auto &worker = st->workers[peer];
+        auto &sample = observations[offset - 1];
+        uint64_t heartbeat = worker.heartbeat_ns.load(std::memory_order_acquire);
+        if (!worker.active.load(std::memory_order_acquire) || !heartbeat || observer_gap >= limit_ns ||
+            now_ns <= heartbeat || now_ns - heartbeat <= limit_ns) {
+            sample = {};
             continue;
-        uint64_t hb = st->workers[peer].heartbeat_ns.load(std::memory_order_acquire);
-        if (hb != 0ULL && now_ns > hb && (now_ns - hb) > limit_ns) {
-            st->abort_flag.store(1, std::memory_order_release);
-            report_fail_msg("%s: worker %d detected peer %d (tid=%d) stalled for %lu ms "
-                            "(limit=%d ms, ops=%lu)",
-                            st->test_name, cpu, peer,
-                            st->workers[peer].tid.load(std::memory_order_relaxed),
-                            static_cast<unsigned long>((now_ns - hb) / 1000000ULL),
-                            st->stall_ms,
-                            static_cast<unsigned long>(st->workers[peer].ops));
         }
+        if (sample.heartbeat != heartbeat) {
+            sample = {heartbeat, now_ns};
+            continue;
+        }
+        if (now_ns - sample.first_seen < 50000000ULL)
+            continue;
+        auto stage = worker.stage.load(std::memory_order_relaxed);
+        auto ops = worker.ops.load(std::memory_order_relaxed);
+        if (worker.heartbeat_ns.load(std::memory_order_acquire) != heartbeat ||
+            !worker.active.load(std::memory_order_acquire))
+            continue;
+        if (st->selftest == SELFTEST_STALL && peer == 0 && stage == InjectedStall)
+            st->injection_detected.store(true, std::memory_order_release);
+        st->abort_flag.store(1, std::memory_order_release);
+        report_fail_msg("%s: worker %d detected peer %d (tid=%d) stalled for %" PRIu64
+                        " ms (limit=%d ms, stage=%s, ops=%" PRIu64 ", observer_gap_ms=%" PRIu64
+                        ", confirmed_ms=%" PRIu64 "); scheduler or syscall delays require kernel evidence",
+                        st->test_name, cpu, peer, worker.tid.load(), uint64_t((now_ns - heartbeat) / 1000000),
+                        st->stall_ms, stage_name(stage), ops, uint64_t(observer_gap / 1000000),
+                        uint64_t((now_ns - sample.first_seen) / 1000000));
     }
 }
 
@@ -220,9 +256,8 @@ static int kernel_repro_init(struct test *test)
         return EXIT_FAILURE;
     }
 
-    int stall_ms = static_cast<int>(get_testspecific_knob_value_int(test, "stall_ms", 8000));
-    if (stall_ms < 500)
-        stall_ms = 500;
+    auto stall_knob = get_testspecific_knob_value_int(test, "stall_ms", 8000);
+    int stall_ms = static_cast<int>(std::clamp<int64_t>(stall_knob, 500, INT32_MAX - 2000));
     bool cross_numa = get_testspecific_knob_value_int(test, "cross_numa", 1) != 0;
 
     if (st_mode == SELFTEST_STALL &&
@@ -408,8 +443,10 @@ static int kernel_repro_run(struct test *test, int cpu)
     }
 
     wk.tid.store(static_cast<int>(syscall(SYS_gettid)), std::memory_order_relaxed);
-    wk.heartbeat_ns.store(mono_ns(), std::memory_order_release);
+    uint64_t last_watch = mono_ns();
+    wk.heartbeat_ns.store(last_watch, std::memory_order_release);
     wk.active.store(1, std::memory_order_release);
+    StallObservation observations[4]{};
     int cpu_cursor = cpu;
     unsigned observed_cpu, observed_node;
     if (syscall(SYS_getcpu, &observed_cpu, &observed_node, nullptr) < 0 ||
@@ -425,7 +462,7 @@ static int kernel_repro_run(struct test *test, int cpu)
     do {
         if (st->selftest == SELFTEST_STALL && cpu == 0 &&
             st->inject_armed.exchange(0, std::memory_order_acq_rel) == 1) {
-
+            wk.stage.store(InjectedStall, std::memory_order_release);
             /* Intentional freeze while active==1 so peer worker catches stall */
             while (st->abort_flag.load(std::memory_order_relaxed) == 0 &&
                    test_time_condition(test)) {
@@ -439,6 +476,7 @@ static int kernel_repro_run(struct test *test, int cpu)
             if (st->abort_flag.load(std::memory_order_relaxed) != 0)
                 break;
 
+            wk.stage.store(Shard, std::memory_order_relaxed);
             /* 1. Kernel futex / mutex shard contention */
             const int shard_idx = static_cast<int>((static_cast<uint64_t>(cpu) + b) % KREPRO_SHARDS);
             KernelShard *sh = &st->shards[shard_idx];
@@ -461,6 +499,8 @@ static int kernel_repro_run(struct test *test, int cpu)
                 uint64_t got_sum = sh->checksum;
                 pthread_mutex_unlock(&sh->mtx);
                 st->abort_flag.store(1, std::memory_order_release);
+                if (st->selftest == SELFTEST_DATA && got_magic == (KREPRO_MAGIC ^ 1ULL))
+                    st->injection_detected.store(true, std::memory_order_release);
                 report_fail_msg("%s: kernel-contended shard %d corrupted on cpu %d "
                                 "(magic=0x%016lX seq=%lu sum=0x%016lX)",
                                 st->test_name, shard_idx, cpu,
@@ -478,6 +518,7 @@ static int kernel_repro_run(struct test *test, int cpu)
             }
             ++wk.commits[shard_idx];
 
+            wk.stage.store(Futex, std::memory_order_relaxed);
             /* 2. Futex wait/wake triggering kernel futex_wait_queue + __schedule + ttwu */
             sh->futex_word.store(0U, std::memory_order_release);
             if (syscall(SYS_futex, reinterpret_cast<uint32_t *>(&sh->futex_word), FUTEX_WAKE_PRIVATE,
@@ -500,10 +541,11 @@ static int kernel_repro_run(struct test *test, int cpu)
                 ++wk.futex_waits;
             }
 
+            wk.stage.store(Eventfd, std::memory_order_relaxed);
             check_eventfd(st, efd, epfd);
 
             if (device_count() > 1 && (b & 3ULL) == 0ULL) {
-
+                wk.stage.store(Migration, std::memory_order_relaxed);
                 const auto &targets = st->migration_targets[cpu_cursor];
                 int next = targets[random32() % targets.size()];
                 int next_cpu = device_info[next].cpu_number;
@@ -529,7 +571,7 @@ static int kernel_repro_run(struct test *test, int cpu)
             }
 
             if ((b & 15ULL) == 0ULL) {
-
+                wk.stage.store(Proc, std::memory_order_relaxed);
                 int target = cpu;
                 if ((b & 16ULL) && st->nthreads > 1) {
                     int peer = (cpu + 1 + random32() % (st->nthreads - 1)) % st->nthreads;
@@ -539,13 +581,14 @@ static int kernel_repro_run(struct test *test, int cpu)
                 read_task_stat(st, cpu, target);
             }
 
-            ++ops;
+            wk.ops.store(++ops, std::memory_order_relaxed);
+            wk.heartbeat_ns.store(mono_ns(), std::memory_order_release);
         }
 
         uint64_t now = mono_ns();
-        wk.heartbeat_ns.store(now, std::memory_order_release);
-        wk.ops = ops;
-        check_peer_watchdogs(st, cpu, now);
+        if (!st->abort_flag.load(std::memory_order_acquire))
+            check_peer_watchdogs(st, cpu, now, now - last_watch, observations);
+        last_watch = now;
     } while (st->abort_flag.load(std::memory_order_relaxed) == 0 && test_time_condition(test));
 
     log_info("%s: worker=%d initial_cpu=%u initial_node=%u last_cpu=%d last_node=%u "
@@ -562,7 +605,14 @@ static int kernel_repro_cleanup(struct test *test)
     if (!st)
         return ret;
 
-    if (st->abort_flag.load(std::memory_order_relaxed) == 0) {
+    if (st->selftest != SELFTEST_OFF && !st->injection_detected.load()) {
+        log_error("%s: SELFTEST_INCOMPLETE: %s injection %s; workers stopped before the expected diagnostic "
+                  "(duration or loop budget exhausted, or worker error)", st->test_name,
+                  st->selftest == SELFTEST_STALL ? "stall" : "data",
+                  st->inject_armed.load() ? "was not reached" : "was applied");
+        ret = EXIT_FAILURE;
+    }
+    if (st->abort_flag.load(std::memory_order_relaxed) == 0 && ret == EXIT_SUCCESS) {
         uint64_t expected[KREPRO_SHARDS]{};
         uint64_t requested = 0, succeeded = 0, cross_node = 0;
         uint64_t self_reads = 0, peer_reads = 0, peer_exits = 0, ops = 0, waits = 0;
@@ -580,7 +630,7 @@ static int kernel_repro_cleanup(struct test *test)
             self_reads += wk.proc_self_reads;
             peer_reads += wk.proc_peer_reads;
             peer_exits += wk.proc_peer_exits;
-            ops += wk.ops;
+            ops += wk.ops.load();
             waits += wk.futex_waits;
         }
         log_info("%s: ops=%" PRIu64 " futex_waits=%" PRIu64 " migration_requests=%" PRIu64
