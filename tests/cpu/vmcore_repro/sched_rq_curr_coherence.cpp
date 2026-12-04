@@ -36,6 +36,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <new>
+#include <vector>
 #include <unistd.h>
 
 namespace {
@@ -741,14 +742,50 @@ static int cleanup_fault(const SchedShared *st, const SimRq *rq, const SimTask *
     return EXIT_FAILURE;
 }
 
-static int audit_current_tasks(const SchedShared *st)
+static int audit_ownership(const SchedShared *st)
 {
+    std::vector<uint8_t> seen(st->num_tasks);
     for (int c = 0; c < st->num_rqs; ++c) {
         const SimRq *rq = &st->rqs[c];
         SimTask *cur = raw_ldr_ptr(&rq->curr);
         RqFault fault = check_rq(st, rq, cur);
         if (fault.reason)
             return cleanup_fault(st, rq, cur, -1, fault);
+        if (cur != rq->idle && seen[task_slot(st, cur)]++)
+            return cleanup_fault(st, rq, cur, -1, {"DUPLICATE_TASK"});
+        for (unsigned offset = 0; offset < RQ_QUEUE_CAP; ++offset) {
+            unsigned pos = (rq->q_head + offset) % RQ_QUEUE_CAP;
+            const SimTask *queued = rq->runnable[pos];
+            if (offset >= rq->q_count) {
+                if (queued)
+                    return cleanup_fault(st, rq, queued, pos, {"OCCUPIED_INACTIVE_SLOT"});
+                continue;
+            }
+            fault = check_task(st, rq, queued, 0);
+            if (fault.reason)
+                return cleanup_fault(st, rq, queued, pos, fault);
+            if (seen[task_slot(st, queued)]++)
+                return cleanup_fault(st, rq, queued, pos, {"DUPLICATE_TASK"});
+        }
+    }
+    for (int slot = 0; slot < st->num_tasks; ++slot) {
+        if (seen[slot])
+            continue;
+        const SimTask &task = st->tasks[slot];
+        if (task.cpu >= unsigned(st->num_rqs) || task.claimed.load(std::memory_order_relaxed) != 0 ||
+            task.state != SIM_TASK_SLEEPING || task.on_rq != 0 || task.on_cpu != 0 ||
+            task.magic != TASK_MAGIC || task.tid != uint64_t(slot + 1) ||
+            task.last_cpu < -1 || task.last_cpu >= st->num_rqs) {
+            log_error("%s: SLEEPING_TASK_CORRUPTED slot=%d cpu=%u last_cpu=%d claimed=%u "
+                      "state=%u on_rq=%u on_cpu=%u magic=%#" PRIx64 " tid=%" PRIu64,
+                      st->test_name, slot, task.cpu, task.last_cpu, unsigned(task.claimed.load()),
+                      task.state, task.on_rq, task.on_cpu, task.magic, task.tid);
+            return EXIT_FAILURE;
+        }
+        const SimRq *rq = &st->rqs[task.cpu];
+        RqFault fault = check_entities(rq, &task, slot, 0, task.wake_seq != 0);
+        if (fault.reason)
+            return cleanup_fault(st, rq, &task, -1, fault);
     }
     return EXIT_SUCCESS;
 }
@@ -761,7 +798,7 @@ static int sched_rq_curr_cleanup(struct test *test)
 
     int ret = EXIT_FAILURE;
     if (!st->abort_flag.load(std::memory_order_relaxed)) {
-        ret = audit_current_tasks(st);
+        ret = audit_ownership(st);
         WorkerStats total{};
         for (int cpu = 0; cpu < st->nthreads; ++cpu) {
             const WorkerStats &worker = st->stats[cpu];
