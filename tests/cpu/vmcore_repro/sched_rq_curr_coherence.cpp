@@ -28,7 +28,6 @@
 #include "sandstone.h"
 #include "sandstone_p.h"
 
-#include <algorithm>
 #include <atomic>
 #include <cinttypes>
 #include <cstdint>
@@ -122,6 +121,8 @@ struct alignas(64) SimRq {
 struct alignas(64) WorkerStats {
     uint64_t ops;
     uint64_t matches[RQ_DEPTH];
+    uint64_t migrations;
+    uint64_t cross_numa_wakes;
 };
 
 struct alignas(64) SchedShared {
@@ -603,6 +604,11 @@ static bool wakeup_migrate_step(SchedShared *st, int worker_cpu, int dst_cpu,
         dst_rq->q_tail = (dst_rq->q_tail + 1U) % RQ_QUEUE_CAP;
         dst_rq->q_count++;
     }
+    if (cand->last_cpu >= 0 && cand->last_cpu != dst_cpu)
+        ++st->stats[worker_cpu].migrations;
+    if (st->nthreads > 1 && device_info[worker_cpu].numa_id >= 0 && device_info[dst_cpu].numa_id >= 0 &&
+        device_info[worker_cpu].numa_id != device_info[dst_cpu].numa_id)
+        ++st->stats[worker_cpu].cross_numa_wakes;
     dst_rq->seq++;
     (*ops)++;
 
@@ -691,8 +697,18 @@ static int sched_rq_curr_run(struct test *test, int cpu)
         return EXIT_FAILURE;
 
     uint64_t ops = 0;
-    uint64_t rng = 0x9E3779B97F4A7C15ULL ^ (static_cast<uint64_t>(cpu + 1) * 0xBF58476D1CE4E5B9ULL);
-    const int numa_stride = std::max(1, st->num_rqs / 4);
+    uint64_t rng = random64();
+    if (!rng)
+        rng = 1;  // xorshift has a zero fixed point
+    log_info("worker=%d cpu=%d numa=%d rng_seed=%#" PRIx64, cpu, device_info[cpu].cpu_number,
+              device_info[cpu].numa_id, rng);
+    std::vector<int> remote;
+    if (st->cross_numa && device_info[cpu].numa_id >= 0) {
+        for (int dest = 0; dest < st->nthreads; ++dest) {
+            if (device_info[dest].numa_id >= 0 && device_info[dest].numa_id != device_info[cpu].numa_id)
+                remote.push_back(dest);
+        }
+    }
     const uint64_t batch_limit = 512ULL;
 
     do {
@@ -713,13 +729,11 @@ static int sched_rq_curr_run(struct test *test, int cpu)
                     break;
             } else {
                 int dst;
-                if (st->cross_numa) {
-                    int hop = static_cast<int>(1U + (xorshift64(&rng) % 3U));
-                    int jitter = static_cast<int>(xorshift64(&rng) % static_cast<uint64_t>(numa_stride));
-                    dst = (cpu + hop * numa_stride + jitter) % st->num_rqs;
-                } else {
-                    dst = static_cast<int>(xorshift64(&rng) % static_cast<uint64_t>(st->num_rqs));
-                }
+                uint64_t choice = xorshift64(&rng);
+                if (remote.empty())
+                    dst = static_cast<int>(choice % st->num_rqs);
+                else
+                    dst = remote[choice % remote.size()];
                 if (!wakeup_migrate_step(st, cpu, dst, &rng, &ops))
                     break;
                 if (!schedule_step(st, cpu, cpu, &ops))
@@ -809,11 +823,14 @@ static int sched_rq_curr_cleanup(struct test *test)
         for (int cpu = 0; cpu < st->nthreads; ++cpu) {
             const WorkerStats &worker = st->stats[cpu];
             total.ops += worker.ops;
+            total.migrations += worker.migrations;
+            total.cross_numa_wakes += worker.cross_numa_wakes;
             for (int level = 0; level < RQ_DEPTH; ++level)
                 total.matches[level] += worker.matches[level];
         }
-        log_info("%s: ops=%" PRIu64 " match_steps[0,1,2]=[%" PRIu64 ",%" PRIu64 ",%" PRIu64 "]",
-                 st->test_name, total.ops,
+        log_info("%s: ops=%" PRIu64 " task_migrations=%" PRIu64 " cross_numa_wakes=%" PRIu64
+                 " match_steps[0,1,2]=[%" PRIu64 ",%" PRIu64 ",%" PRIu64 "]",
+                 st->test_name, total.ops, total.migrations, total.cross_numa_wakes,
                  total.matches[0], total.matches[1], total.matches[2]);
     }
 
