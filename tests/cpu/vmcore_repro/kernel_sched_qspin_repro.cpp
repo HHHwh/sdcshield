@@ -31,6 +31,7 @@
 
 #include "sandstone.h"
 #include "sandstone_p.h"
+#include "sandstone_utils.h"
 
 #include <algorithm>
 #include <atomic>
@@ -42,6 +43,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <new>
+#include <vector>
 #include <fcntl.h>
 #include <linux/futex.h>
 #include <pthread.h>
@@ -75,25 +77,24 @@ struct alignas(64) KernelShard {
 
 struct alignas(64) WorkerTrack {
     std::atomic<uint64_t> heartbeat_ns;
+    uint64_t ops;
     std::atomic<int> tid;
     std::atomic<int> active;
-    uint64_t ops;
     uint64_t proc_reads;
     uint64_t futex_waits;
-    uint64_t migrations;
-    uint64_t pad[2];
+    uint64_t migrations_requested;
+    uint64_t migrations_succeeded;
+    uint64_t cross_node_observed;
 };
-static_assert(sizeof(WorkerTrack) == 64, "WorkerTrack must fit in 1 cacheline");
 
 struct alignas(64) KernelReproState {
     const char *test_name;
     int nthreads;
     int selftest;
     int stall_ms;
-    int cross_numa;
-    int num_allowed_cpus;
-    int allowed_cpus[KREPRO_MAX_CPUS];
     int max_sys_cpu;
+    bool expect_cross_node;
+    std::vector<std::vector<int>> migration_targets;
     std::atomic<int> abort_flag;
     std::atomic<int> inject_armed;
     KernelShard *shards;
@@ -105,16 +106,6 @@ static inline uint64_t mono_ns()
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return static_cast<uint64_t>(ts.tv_sec) * 1000000000ULL + static_cast<uint64_t>(ts.tv_nsec);
-}
-
-static inline uint64_t xorshift64(uint64_t *s)
-{
-    uint64_t x = *s;
-    x ^= x << 13;
-    x ^= x >> 7;
-    x ^= x << 17;
-    *s = x;
-    return x;
 }
 
 static int parse_selftest(const char *s, const char *name)
@@ -234,7 +225,7 @@ static int kernel_repro_init(struct test *test)
     int stall_ms = static_cast<int>(get_testspecific_knob_value_int(test, "stall_ms", 8000));
     if (stall_ms < 500)
         stall_ms = 500;
-    const int cross_numa = static_cast<int>(get_testspecific_knob_value_int(test, "cross_numa", 1));
+    bool cross_numa = get_testspecific_knob_value_int(test, "cross_numa", 1) != 0;
 
     if (st_mode == SELFTEST_STALL &&
         sApp->current_test_duration < std::chrono::milliseconds(stall_ms + 2000)) {
@@ -243,38 +234,31 @@ static int kernel_repro_init(struct test *test)
         return EXIT_FAILURE;
     }
 
-    cpu_set_t mask;
-    CPU_ZERO(&mask);
-    if (sched_getaffinity(0, sizeof(mask), &mask) != 0) {
-        log_error("kernel_sched_qspin_repro: sched_getaffinity failed: %s", std::strerror(errno));
-        return EXIT_FAILURE;
-    }
-
     auto *st = new KernelReproState{};
-    if (!st)
-        return EXIT_FAILURE;
-
     st->test_name = "kernel_sched_qspin_repro";
     st->nthreads = nth;
     st->selftest = st_mode;
     st->stall_ms = stall_ms;
-    st->cross_numa = (cross_numa != 0) ? 1 : 0;
-    st->abort_flag.store(0, std::memory_order_relaxed);
-    st->inject_armed.store(st_mode != SELFTEST_OFF ? 1 : 0, std::memory_order_relaxed);
-
-    int max_c = 0;
-    for (int c = 0; c < KREPRO_MAX_CPUS; ++c) {
-        if (CPU_ISSET(c, &mask)) {
-            st->allowed_cpus[st->num_allowed_cpus++] = c;
-            max_c = c;
+    st->inject_armed.store(st_mode != SELFTEST_OFF, std::memory_order_relaxed);
+    // device_info is restricted to this child slice. test_init itself is pinned to one CPU.
+    st->max_sys_cpu = std::max(0L, sysconf(_SC_NPROCESSORS_CONF));
+    st->migration_targets.resize(device_count());
+    for (int i = 0; i < device_count(); ++i) {
+        st->max_sys_cpu = std::max(st->max_sys_cpu, int(device_info[i].cpu_number));
+        auto &targets = st->migration_targets[i];
+        if (cross_numa && device_info[i].numa_id >= 0) {
+            for (int j = 0; j < device_count(); ++j)
+                if (device_info[j].numa_id >= 0 && device_info[j].numa_id != device_info[i].numa_id)
+                    targets.push_back(j);
+        }
+        if (!targets.empty()) {
+            st->expect_cross_node = true;
+        } else {
+            for (int j = 0; j < device_count(); ++j)
+                if (j != i)
+                    targets.push_back(j);
         }
     }
-    if (st->num_allowed_cpus == 0) {
-        st->allowed_cpus[st->num_allowed_cpus++] = 0;
-        max_c = 0;
-    }
-    long nproc_conf = sysconf(_SC_NPROCESSORS_CONF);
-    st->max_sys_cpu = std::max(max_c, (nproc_conf > 0) ? static_cast<int>(nproc_conf) : KREPRO_MAX_CPUS);
 
     st->shards = static_cast<KernelShard *>(
         aligned_alloc_safe(64, KREPRO_SHARDS * sizeof(KernelShard)));
@@ -308,55 +292,59 @@ static int kernel_repro_init(struct test *test)
 static int kernel_repro_run(struct test *test, int cpu)
 {
     auto *st = static_cast<KernelReproState *>(test->data);
-    if (!st)
-        return EXIT_FAILURE;
-
-    cpu_set_t orig_mask;
-    CPU_ZERO(&orig_mask);
-    const bool have_orig_mask = (sched_getaffinity(0, sizeof(orig_mask), &orig_mask) == 0);
-
-    int efd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    auto &wk = st->workers[cpu];
+    // Linux may require a kernel cpumask wider than libc's fixed cpu_set_t.
+    std::vector<cpu_set_t> original(1);
+    while (sched_getaffinity(0, original.size() * sizeof(cpu_set_t), original.data()) != 0) {
+        if (errno != EINVAL) {
+            st->abort_flag.store(1);
+            report_fail_msg("%s: affinity snapshot unavailable: %s", st->test_name, std::strerror(errno));
+        }
+        original.resize(original.size() * 2);
+    }
+    const size_t mask_bytes = original.size() * sizeof(cpu_set_t);
+    std::vector<cpu_set_t> target_mask(original.size());
+    auto cleanup = scopeExit([&] {
+        wk.active.store(0, std::memory_order_release);
+        if (sched_setaffinity(0, mask_bytes, original.data()) != 0) {
+            st->abort_flag.store(1);
+            log_error("%s: failed to restore worker affinity: %s", st->test_name, std::strerror(errno));
+        }
+    });
+    auto_fd efd(eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC));
     if (efd < 0) {
-        st->abort_flag.store(1, std::memory_order_release);
-        report_fail_msg("%s: eventfd failed on cpu %d: %s",
-                        st->test_name, cpu, std::strerror(errno));
+        st->abort_flag.store(1);
+        report_fail_msg("%s: eventfd setup unavailable on worker %d: %s", st->test_name, cpu, std::strerror(errno));
     }
-
-    int epfd = epoll_create1(EPOLL_CLOEXEC);
-    if (epfd < 0) {
-        close(efd);
-        st->abort_flag.store(1, std::memory_order_release);
-        report_fail_msg("%s: epoll_create1 failed on cpu %d: %s",
-                        st->test_name, cpu, std::strerror(errno));
-    }
-
-    struct epoll_event ev;
-    std::memset(&ev, 0, sizeof(ev));
+    auto_fd epfd(epoll_create1(EPOLL_CLOEXEC));
+    epoll_event ev{};
     ev.events = EPOLLIN;
     ev.data.fd = efd;
-    if (epoll_ctl(epfd, EPOLL_CTL_ADD, efd, &ev) != 0) {
-        close(epfd);
-        close(efd);
-        st->abort_flag.store(1, std::memory_order_release);
-        report_fail_msg("%s: epoll_ctl failed on cpu %d: %s",
+    if (epfd < 0 || epoll_ctl(epfd, EPOLL_CTL_ADD, efd, &ev) != 0) {
+        st->abort_flag.store(1);
+        report_fail_msg("%s: eventfd/epoll setup unavailable on worker %d: %s",
                         st->test_name, cpu, std::strerror(errno));
     }
 
-    const int my_tid = static_cast<int>(syscall(SYS_gettid));
-    WorkerTrack *wk = &st->workers[cpu];
-    wk->tid.store(my_tid, std::memory_order_relaxed);
-    wk->heartbeat_ns.store(mono_ns(), std::memory_order_release);
-    wk->active.store(1, std::memory_order_release);
-
-    uint64_t rng = 0x2545F4914F6CDD1DULL ^ (static_cast<uint64_t>(cpu + 1) * 0x9E3779B97F4A7C15ULL);
-    const int numa_stride = std::max(1, st->num_allowed_cpus / 4);
-    int cpu_cursor = cpu % st->num_allowed_cpus;
+    wk.tid.store(static_cast<int>(syscall(SYS_gettid)), std::memory_order_relaxed);
+    wk.heartbeat_ns.store(mono_ns(), std::memory_order_release);
+    wk.active.store(1, std::memory_order_release);
+    int cpu_cursor = cpu;
+    unsigned observed_cpu, observed_node;
+    if (syscall(SYS_getcpu, &observed_cpu, &observed_node, nullptr) < 0 ||
+        static_cast<int>(observed_cpu) != device_info[cpu].cpu_number) {
+        st->abort_flag.store(1);
+        report_fail_msg("%s: unable to observe initial worker pin on CPU %d",
+                        st->test_name, device_info[cpu].cpu_number);
+    }
+    unsigned start_node = observed_node;
     uint64_t ops = 0;
     const uint64_t batch_limit = 64ULL;
 
     do {
         if (st->selftest == SELFTEST_STALL && cpu == 0 &&
             st->inject_armed.exchange(0, std::memory_order_acq_rel) == 1) {
+
             /* Intentional freeze while active==1 so peer worker catches stall */
             while (st->abort_flag.load(std::memory_order_relaxed) == 0 &&
                    test_time_condition(test)) {
@@ -377,10 +365,6 @@ static int kernel_repro_run(struct test *test, int cpu)
             int mrc = pthread_mutex_lock(&sh->mtx);
             if (mrc != 0) {
                 st->abort_flag.store(1, std::memory_order_release);
-                close(epfd);
-                close(efd);
-                if (have_orig_mask)
-                    sched_setaffinity(0, sizeof(orig_mask), &orig_mask);
                 report_fail_msg("%s: pthread_mutex_lock failed on cpu %d: %d",
                                 st->test_name, cpu, mrc);
             }
@@ -396,10 +380,6 @@ static int kernel_repro_run(struct test *test, int cpu)
                 uint64_t got_sum = sh->checksum;
                 pthread_mutex_unlock(&sh->mtx);
                 st->abort_flag.store(1, std::memory_order_release);
-                close(epfd);
-                close(efd);
-                if (have_orig_mask)
-                    sched_setaffinity(0, sizeof(orig_mask), &orig_mask);
                 report_fail_msg("%s: kernel-contended shard %d corrupted on cpu %d "
                                 "(magic=0x%016lX seq=%lu sum=0x%016lX)",
                                 st->test_name, shard_idx, cpu,
@@ -423,15 +403,11 @@ static int kernel_repro_run(struct test *test, int cpu)
                                    FUTEX_WAIT_PRIVATE, expected, &wait_ts, nullptr, 0);
                 if (frc != 0 && errno != EAGAIN && errno != ETIMEDOUT && errno != EINTR) {
                     st->abort_flag.store(1, std::memory_order_release);
-                    close(epfd);
-                    close(efd);
-                    if (have_orig_mask)
-                        sched_setaffinity(0, sizeof(orig_mask), &orig_mask);
                     report_fail_msg("%s: SYS_futex WAIT error on cpu %d: %s",
                                     st->test_name, cpu, std::strerror(errno));
                 }
                 sh->futex_word.store(0U, std::memory_order_release);
-                wk->futex_waits++;
+                ++wk.futex_waits;
             }
 
             /* 3. eventfd + epoll_wait waitqueue spinlock stress */
@@ -441,10 +417,9 @@ static int kernel_repro_run(struct test *test, int cpu)
                 int nready = epoll_wait(epfd, &out_ev, 1, 0);
                 if (nready < 0 && errno != EINTR) {
                     st->abort_flag.store(1, std::memory_order_release);
-                    close(epfd);
-                    close(efd);
-                    if (have_orig_mask)
-                        sched_setaffinity(0, sizeof(orig_mask), &orig_mask);
+
+
+
                     report_fail_msg("%s: epoll_wait failed on cpu %d: %s",
                                     st->test_name, cpu, std::strerror(errno));
                 }
@@ -452,45 +427,46 @@ static int kernel_repro_run(struct test *test, int cpu)
                 ssize_t drain_rc = read(efd, &drained, sizeof(drained));
                 if (drain_rc < 0 && errno != EAGAIN && errno != EINTR) {
                     st->abort_flag.store(1, std::memory_order_release);
-                    close(epfd);
-                    close(efd);
-                    if (have_orig_mask)
-                        sched_setaffinity(0, sizeof(orig_mask), &orig_mask);
+
+
+
                     report_fail_msg("%s: eventfd read failed on cpu %d: %s",
                                     st->test_name, cpu, std::strerror(errno));
                 }
             }
 
-            /* 4. Cross-NUMA sched_setaffinity task migration + sched_yield */
-            if (st->num_allowed_cpus >= 2 && (b & 3ULL) == 0ULL) {
-                if (st->cross_numa) {
-                    int hop = static_cast<int>(1U + (xorshift64(&rng) % 3U));
-                    cpu_cursor = (cpu_cursor + hop * numa_stride) % st->num_allowed_cpus;
-                } else {
-                    cpu_cursor = static_cast<int>(
-                        xorshift64(&rng) % static_cast<uint64_t>(st->num_allowed_cpus));
+
+            if (device_count() > 1 && (b & 3ULL) == 0ULL) {
+
+                const auto &targets = st->migration_targets[cpu_cursor];
+                int next = targets[random32() % targets.size()];
+                int next_cpu = device_info[next].cpu_number;
+                CPU_ZERO_S(mask_bytes, target_mask.data());
+                CPU_SET_S(next_cpu, mask_bytes, target_mask.data());
+                ++wk.migrations_requested;
+                if (sched_setaffinity(0, mask_bytes, target_mask.data()) != 0) {
+                    st->abort_flag.store(1);
+                    report_fail_msg("%s: migration to CPU %d unavailable: %s", st->test_name,
+                                    next_cpu, std::strerror(errno));
                 }
-                cpu_set_t set;
-                CPU_ZERO(&set);
-                CPU_SET(st->allowed_cpus[cpu_cursor], &set);
-                if (sched_setaffinity(0, sizeof(set), &set) != 0) {
-                    st->abort_flag.store(1, std::memory_order_release);
-                    close(epfd);
-                    close(efd);
-                    if (have_orig_mask)
-                        sched_setaffinity(0, sizeof(orig_mask), &orig_mask);
-                    report_fail_msg("%s: sched_setaffinity(cpu=%d) failed: %s",
-                                    st->test_name, st->allowed_cpus[cpu_cursor], std::strerror(errno));
-                }
+                ++wk.migrations_succeeded;
                 sched_yield();
-                wk->migrations++;
+                unsigned new_cpu, new_node;
+                if (syscall(SYS_getcpu, &new_cpu, &new_node, nullptr) != 0 ||
+                    static_cast<int>(new_cpu) != next_cpu) {
+                    st->abort_flag.store(1);
+                    report_fail_msg("%s: unable to confirm migration to CPU %d", st->test_name, next_cpu);
+                }
+                wk.cross_node_observed += new_node != observed_node;
+                observed_node = new_node;
+                cpu_cursor = next;
             }
 
             /* 5. /proc/self/task/<tid>/stat concurrent kernel task/rq readback */
             if ((b & 15ULL) == 0ULL) {
-                int target_tid = my_tid;
+                int target_tid = wk.tid.load();
                 if (st->nthreads >= 2) {
-                    int peer = static_cast<int>(xorshift64(&rng) % static_cast<uint64_t>(st->nthreads));
+                    int peer = static_cast<int>(random32() % static_cast<uint64_t>(st->nthreads));
                     if (st->workers[peer].active.load(std::memory_order_acquire) != 0) {
                         int ptid = st->workers[peer].tid.load(std::memory_order_relaxed);
                         if (ptid > 0)
@@ -511,32 +487,30 @@ static int kernel_repro_run(struct test *test, int cpu)
                                                     target_tid, st->max_sys_cpu,
                                                     perr, sizeof(perr))) {
                             st->abort_flag.store(1, std::memory_order_release);
-                            close(epfd);
-                            close(efd);
-                            if (have_orig_mask)
-                                sched_setaffinity(0, sizeof(orig_mask), &orig_mask);
+
+
+
                             report_fail_msg("%s: invalid /proc stat for tid %d on cpu %d: %s",
                                             st->test_name, target_tid, cpu, perr);
                         }
-                        wk->proc_reads++;
+                        wk.proc_reads++;
                     }
                 }
             }
 
-            ops++;
+            ++ops;
         }
 
         uint64_t now = mono_ns();
-        wk->heartbeat_ns.store(now, std::memory_order_release);
-        wk->ops = ops;
+        wk.heartbeat_ns.store(now, std::memory_order_release);
+        wk.ops = ops;
         check_peer_watchdogs(st, cpu, now);
     } while (st->abort_flag.load(std::memory_order_relaxed) == 0 && test_time_condition(test));
 
-    wk->active.store(0, std::memory_order_release);
-    close(epfd);
-    close(efd);
-    if (have_orig_mask)
-        sched_setaffinity(0, sizeof(orig_mask), &orig_mask);
+    log_info("%s: worker=%d initial_cpu=%u initial_node=%u last_cpu=%d last_node=%u "
+             "ops=%" PRIu64 " requested=%" PRIu64 " succeeded=%" PRIu64 " observed_cross_node=%" PRIu64,
+             st->test_name, cpu, observed_cpu, start_node, device_info[cpu_cursor].cpu_number, observed_node,
+             ops, wk.migrations_requested, wk.migrations_succeeded, wk.cross_node_observed);
     return EXIT_SUCCESS;
 }
 
@@ -548,6 +522,25 @@ static int kernel_repro_cleanup(struct test *test)
         return ret;
 
     if (st->abort_flag.load(std::memory_order_relaxed) == 0) {
+        uint64_t requested = 0, succeeded = 0, cross_node = 0;
+        uint64_t ops = 0, waits = 0;
+        for (int cpu = 0; cpu < st->nthreads; ++cpu) {
+            auto &wk = st->workers[cpu];
+            requested += wk.migrations_requested;
+            succeeded += wk.migrations_succeeded;
+            cross_node += wk.cross_node_observed;
+            ops += wk.ops;
+            waits += wk.futex_waits;
+        }
+        log_info("%s: ops=%" PRIu64 " futex_waits=%" PRIu64 " migration_requests=%" PRIu64
+                 " migration_successes=%" PRIu64 " observed_cross_node=%" PRIu64,
+                 st->test_name, ops, waits, requested, succeeded, cross_node);
+        if (requested != succeeded || (device_count() > 1 && !succeeded) ||
+            (st->expect_cross_node && !cross_node)) {
+            log_error("%s: migration coverage incomplete (selected CPUs=%d, cross-node required=%d)",
+                      st->test_name, device_count(), st->expect_cross_node);
+            ret = EXIT_FAILURE;
+        }
         for (int i = 0; i < KREPRO_SHARDS; ++i) {
             KernelShard *sh = &st->shards[i];
             if (sh->magic != KREPRO_MAGIC || sh->checksum != (sh->seq * 0x9E3779B97F4A7C15ULL)) {
