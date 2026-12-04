@@ -799,6 +799,12 @@ static int sched_rq_curr_cleanup(struct test *test)
     int ret = EXIT_FAILURE;
     if (!st->abort_flag.load(std::memory_order_relaxed)) {
         ret = audit_ownership(st);
+        if (ret == EXIT_SUCCESS && st->selftest != SELFTEST_OFF) {
+            log_error("%s: %s selftest=%d", st->test_name,
+                      st->inject_armed.load() ? "SELFTEST_NOT_TRIGGERED" : "SELFTEST_NOT_DETECTED",
+                      st->selftest);
+            ret = EXIT_FAILURE;
+        }
         WorkerStats total{};
         for (int cpu = 0; cpu < st->nthreads; ++cpu) {
             const WorkerStats &worker = st->stats[cpu];
