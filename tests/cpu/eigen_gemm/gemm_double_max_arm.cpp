@@ -16,7 +16,13 @@
  * product x as measured, not modelled), n_run caps the full-core single
  * iteration (same-lineage fill + one multiply, probed per tier in the body
  * TU) at a 200 s table-AR budget via the two-point power-law fit — clamped
- * to [1024, 4096]. The preinit no longer sizes the matrix at all: it only
+ * to [MDIM_MIN, MDIM_MAX] = [200, 4096] (this sentence had stayed at the
+ * pre-4c6297ab "[1024, 4096]" — that commit lowered MDIM_MIN but missed
+ * this line. The _sve2 companion genuinely keeps [1024, 4096]: 4c6297ab
+ * did not carry the floor over, so the twins' clamp floors differ — a
+ * divergence recorded here; the CI param scan pins only this test's
+ * mdim, scripts/gha/verify-params.py). The preinit no longer sizes the
+ * matrix at all: it only
  * writes a desired_duration UPPER bound from the same memory ceiling —
  * or from the explicit knob/env, which the child applies VERBATIM and
  * therefore must scale the duration too (issue #352) — and
@@ -25,10 +31,35 @@
  * run at the un-initialised 1024. The old parent-side formula
  * (sqrt(ram_per_worker / (6.0 * 8)) with a 1/cbrt(workers/8) concurrency
  * cap, which held this 127-thread reference host at N=1630 / ~10 GiB) is
- * superseded: the per-node budget divides the same 650‰ ceiling among the
- * node's workers, so the aggregate-footprint protection the concurrency
- * cap used to approximate (N=4096 x 608 workers once wedged init for
- * 17+ min) now falls out of the memory term directly.
+ * superseded BY DESIGN, not by equivalence — issue #706 corrects this
+ * passage's earlier claim that the cap's aggregate-footprint protection
+ * "now falls out of the memory term directly": the cap throttled the
+ * 608-worker class to N=1024 (~20 GB machine-wide, ~4% of a 512 GB-class
+ * host) precisely because N=4096 x 608 workers (311 GB of first-touch
+ * faults + DRAM-bandwidth thrash) once wedged init for 17+ min, while the
+ * per-node budget deliberately buys that pressure back: every
+ * memory-bearing node sizes to its MemFree share of the four-source
+ * ceiling (up to ~65% machine-wide), an envelope the measured wedge point
+ * sits INSIDE, not outside. Model arithmetic (reference probe fit,
+ * c = 32.3 B/n²/thread): on a 4-node x 152-worker 512 GB class the node
+ * slice ≈ 83 GB → n_mem ≈ 4120 → hi 4096 — 4x the old floor, ~329 GB
+ * aggregate, 16x the old cap — and n_run ≈ 6300 does NOT bind there
+ * (the 2/4-node AR rows are TODO guesses, sdc_numa.cpp), unlike the
+ * 608-worker single-node class itself, where the #506-calibrated AR 15
+ * caps n at n_run ≈ 3730 < n_mem. The belts that actually replace the
+ * cap: n_run (one full-core iteration pinned to the 200 s AR budget),
+ * the probe-failure→lo fallback (issue #420), and the parent's poll
+ * window covering test_init too (sandstone_run.cpp wait_for_children
+ * → SIGQUIT at test_timeout = 5×dur+30 s, 300 s floor) — a wedge can
+ * no longer hang silently; worst case it surfaces as a loud
+ * exit-timeout. Honest boundary: the 608-worker class is unexercised —
+ * the sizing record's hosts are node0-only (per-node degenerates to
+ * the global model there, sdc_numa.cpp), the no-SVE 8-node host that
+ * does run the per-node split (SVD family; measured node budget 61.7
+ * GiB = 1/8 MemFree share, AR row 4.0) cannot run this SVE-gated TU,
+ * and slice→node attribution stays the m4 min-cpu approximation
+ * (sdc_joint_dim_slice) — exact under the default per-node slicing,
+ * approximate for cross-node affinity sets.
  *
  * The working set overflows L2 and L3 and pressures the TLB — the
  * cache-overflow trigger path validated by the sve512_*_svd family —
@@ -104,8 +135,17 @@
 
 /* Memory-safe dimension bounds: joint-solver lo/hi AND knob clamp.
  * 全部可通过统一配置层覆盖: -O eigen_gemm_double_max_arm.mdim=N /
- * 配置文件 / 环境变量, 见 sdc_stress_config.h。 */
-#define MDIM_MIN 1024
+ * 配置文件 / 环境变量, 见 sdc_stress_config.h。
+ * MDIM_MIN 1024→200 (2026-11-17, 用户决策): CI 全量参数扫描
+ * (scripts/gha/verify-params.py) 对矩阵用例统一 -O 钉 mdim=200 以适配
+ * --timeout=60s 的每测试墙钟预算(run 44011713221: 自适应大维度单迭代即
+ * 超时); 原下限 1024 会把 200 静默钳到 1024。行为面: 自适应路径不变——
+ * n_mem/n_run 在任何真实主机上都远超 1024, 联合层 n = max(lo, min(...))
+ * 的 lo 只是兜底; 变化仅两处兜底/钳位档: probe 失败退守与 quick 模式
+ * 收缩档 1024→200(更保守), 显式 -O/env 200..1023 由"钳到 1024"变为
+ * 原值接受(本变更的目的)。body 对维度无假设(动态 Eigen 矩阵, issue
+ * #410 scatter 形任意 N/NC 均界内)。 */
+#define MDIM_MIN 200
 #define MDIM_MAX 4096
 
 /* Tier recorded at init (from the framework-pinned control thread, whose
@@ -156,12 +196,49 @@ EIGEN_SVE_DEFINE_DISPATCHERS(gemm);
  *          and RSS-table coefficient the child's n_mem uses, with
  *          workers = the run's actual whole-machine worker count
  *          (sdc_total_threads(), available in preinit: commit_shmem()
- *          runs before test_preinit). The child's n_mem denominator is
- *          the same worker count scaled to its node
- *          (sdc_joint_dim_slice folds workers/total_cpus into
- *          node_cpus), so n_hi tracks it on every host class — not
- *          just the 127-worker reference the value was historically
- *          hard-coded to.
+ *          runs before test_preinit). That aligns the DENOMINATOR —
+ *          the worker scale, whose misalignment was the old 127
+ *          hardcode bug (child n up to sqrt(127/workers) above n_hi
+ *          on sub-127-worker hosts). The full child-side relation
+ *          (issue #536: the earlier "n_hi tracks it on every host
+ *          class" overclaimed — the folding argument covers the
+ *          worker scale only) is
+ *              n_mem = n_hi × sqrt(memshare / cpushare),
+ *          because the child's node budget is the same budget
+ *          weighted by the node's MemFree/ΣMemFree share while its
+ *          node_threads is the node's CPU share × the same worker
+ *          count (sdc_numa.cpp weights, sdc_joint_dim_slice folds
+ *          workers/total_cpus into node_cpus; zero-memory nodes fold
+ *          their CPUs into the fallback node). n_mem == n_hi only
+ *          where the shares match: single-memory-node hosts (both
+ *          shares 1 — the reference class — exact) and MemFree/CPU-
+ *          balanced NUMA (approximate). Off that domain TWO bounded
+ *          mechanisms push n above n_hi, each eroding the
+ *          5×dur+30 s timeout margin by (n/n_hi)³ — for GEMM it
+ *          stacked on this host class' own AR understatement pre-#506
+ *          (table 5 vs ~15 measured, see the init comment's
+ *          re-calibration record; #506 closed that leg — the remaining
+ *          arithmetic is in the timeout paragraph below):
+ *            - MemFree-rich node: 75% of free memory on 50% of the
+ *              CPUs → n ≈ 1.22× n_hi → dur under-estimates the real
+ *              iteration ~1.8×.
+ *            - VmHWM feedback adopting a lower c (outside the 15%
+ *              deadzone, 0.7× table-anchor floor in
+ *              sdc_stress_config.h): n up to 1/sqrt(0.7) ≈ 1.2× even
+ *              on balanced hosts — designed (OOM-bounded) and
+ *              structurally invisible to this preinit, which runs
+ *              before any child VmHWM exists and never rewrites.
+ *          Deliberately NOT clamped (n = min(n_mem, n_hi)): the
+ *          clamp's "never fires on balanced topologies" premise is
+ *          false — it would cancel the designed feedback inflation
+ *          on every host where feedback adopts, under-stress
+ *          MemFree-rich nodes, and still miss the reverse imbalance
+ *          (memshare < cpushare → n < n_hi → dur OVER-estimates →
+ *          un-budgeted extra iterations, the do-while mode described
+ *          below). Belts that remain: n_run (min(n_mem, n_run) pins
+ *          the real iteration to the 200 s calibration wherever time
+ *          binds first) and the 5× timeout factor absorbing the
+ *          model's own error.
  *   dur  = AR(compute) × 2 × t(n_hi) × 0.95,  t(N) = T1024·(N/1024)³ s
  *          (quiet single-probe power law, two-point differential fit —
  *          see the measurement record below). The explicit knob tier
@@ -186,14 +263,27 @@ EIGEN_SVE_DEFINE_DISPATCHERS(gemm);
  * time: the deadline is then already expired when iteration #1 finishes,
  * which is what the −5% margin is for; a dur above the real time would
  * instead start a second, un-budgeted iteration. On this host class dur
- * sits on that side twice over: the −5% margin, plus the table AR (5)
- * understating the measured all-core slowdown (~15, CAVEAT in the init
- * comment) — dur ≈ 42 s vs the ~55-60 s measured multiply. The derived
+ * sits on that side twice over: the −5% margin, plus (pre-#506) the table
+ * AR (5) understating the measured all-core slowdown (~15) — dur ≈ 42 s
+ * vs the ~55-60 s measured multiply; the #506 re-calibration (comp 5→15)
+ * closes that gap. The derived
  * timeout test_timeout() = 5×duration + 30 s (300 s floor) needs the
- * OTHER relation — real iteration <= timeout — and child n <= n_hi is
- * what keeps it: the real iteration stays within the ceiling model times
- * the model's own error (~3× measured), so one iteration fits the
- * timeout.
+ * OTHER relation — real iteration <= timeout — and that holds only
+ * within the model-error budget: child n <= n_hi on the reference
+ * class, but the two mechanisms in the n_hi bullet above (issue #536)
+ * push n above it (MemFree/CPU share imbalance up to sqrt(share ratio)
+ * ×, feedback adoption up to 1.2×), and each (n/n_hi)³ of inflation
+ * eats the 5× factor directly. The #506 re-calibration removed the
+ * old stacking (the compute-table value IS the measured ~15 now), so
+ * (n/n_hi)³ = 4.75 exhausts the factor at n/n_hi ≈ 1.68 — a ≈2.8×
+ * MemFree/CPU share imbalance alone, or ≈2.0× stacked with the 1.2×
+ * feedback adoption (SIGQUIT mid-iteration — the P0 mode, now
+ * reachable from the sizing side as well; pre-#506, with the 3×
+ * table understatement, the same kill needed only ≈1.4×). The belt
+ * that remains is n_run (min(n_mem, n_run) pins the real iteration
+ * to the 200 s calibration wherever time binds first); on this host
+ * class memory binds first (n_mem=3364 < n_run~4900), so the
+ * imbalance exposure is live here.
  * EXCEPT for an explicit knob/env, which the child applies VERBATIM
  * (dim = knob, no min against n_hi, issue #352 mirror of the SVD fix):
  * the duration model must follow the knob too, or any knob above n_hi
@@ -206,8 +296,10 @@ EIGEN_SVE_DEFINE_DISPATCHERS(gemm);
  * can EXCEED n_hi by up to sqrt(127/workers) — dur then UNDER-estimates
  * the real iteration (cubic: ~2.8× at 64 workers) and the derived
  * timeout loses its headroom, the UNSAFE direction. Using the actual
- * worker count restores the invariant on every host; the child's own
- * n_run still bounds one iteration at 200 s as a second belt.)
+ * worker count restores the invariant's worker-scale leg on every
+ * host; the MemFree/CPU-share leg (n_hi bullet above) is what still
+ * gates it — issue #536. The child's own n_run still bounds one
+ * iteration at 200 s as a second belt.)
  *
  * T1024 measurement record (2026-10-28, this host, 256-bit tier — the
  * joint solver's own [时间校准] probes on the quiet single-slice -n 1
@@ -220,16 +312,19 @@ EIGEN_SVE_DEFINE_DISPATCHERS(gemm);
  * count deviate, but only in the safe direction above.
  */
 #define GEMM_T1024_S 0.1260    /* quiet fill+multiply at N=1024, seconds */
-/* PR#384 检视 R3 (意见 4440012669): the compute-family AR table entry
- * understates ceiling-footprint GEMM 3x (effective AR ~15, measured —
- * see the init CAVEAT below); the explicit-tier anti-kill floor (min)
- * scales its full-core AR by this factor. */
-#define GEMM_AR_CAVEAT_X 3.0
+/* 【#506 退役记录】PR#384 检视 R3 (意见 4440012669) 曾以
+ * GEMM_AR_CAVEAT_X=3.0 给显式档 anti-kill 地板(min)的全核 AR 加权,
+ * 补 compute 族表值 5.0 对天花板足迹 GEMM 的 3× 实测低估(有效
+ * AR≈15)。#506 把表行重标定为 15 后该补偿数值上恒等(5×3=15)且
+ * 双重计入, 已删除——min 直接取表 AR 口径, 语义不变。 */
 
 static int eigen_gemm_double_max_arm_preinit(struct test *test)
 {
     /* 静态表 c + 实际全机 worker 数推 n 上界, 再按 AR×2×t(N) 推 duration
-     * 上界: child 精算 n 恒 <= 此上界(spec §4.5)。worker 数用
+     * 上界: child 精算 n 在节点 MemFree/CPU 份额匹配且 VmHWM 反馈未采信
+     * 的拓扑上 <= 此上界(spec §4.5; 两机制可使其有界超出——失衡 NUMA
+     * 至 sqrt(份额比)×、反馈采信至 1.2×——完整口径与失效边界见上方
+     * n_hi bullet, issue #536)。worker 数用
      * sdc_total_threads()(preinit 时 commit_shmem 已初始化, -n/--cpuset
      * 下是请求的 worker 数)而非参考机 127——子进程 n_mem 分母是同一
      * worker 口径(折算到节点), 硬编码 127 在 worker<127 主机上使
@@ -237,11 +332,20 @@ static int eigen_gemm_double_max_arm_preinit(struct test *test)
     double budget_kb = (double)sdc_budget_bytes(650) / 1024.0;
     /* GEMM_F64 表值引用表函数而非字面量(09c94fc6 遗留项收口): T9 重标定
      * 0.0290→0.0315 后字面量静默陈旧; 引用后 n_hi 随 1/sqrt(c) 收缩 ~4%,
-     * 上界性质不变且更紧(child 同表同预算精算, node0-only 时恰等)。 */
+     * 上界性质不变且更紧(child 同表同预算精算; node0-only 且 VmHWM 反馈
+     * 未采信时恰等——反馈采信时 child c 经 0.7×锚下限可低于表值, n 膨胀
+     * 至 1/sqrt(0.7)≈1.2× n_hi, 即上方 n_hi bullet 第二机制, issue #638)。 */
     double c_kb = sdc_rss_table_c(SDC_RSS_GEMM_F64);
     int workers = sdc_total_threads();
     if (workers < 1)
         workers = 1;
+    /* 防御(issue #489, 与 svd_cdouble_sve 同型守卫 b249c97c): 表函数以 0 为
+     * "无表/越界"哨兵(联合求解 sdc_joint_dim_slice 同语义), 无守卫则
+     * budget_kb/(workers×0.0) = +inf, (int)inf 是 UB([conv.fpint])。退守
+     * 字面量取当前实测表值口径——表重标定时会陈旧(0.0290→0.0315 即例),
+     * 但仅此异常路径受影响, 健康表路径 n_hi 逐值不变。 */
+    if (c_kb <= 0.0)
+        c_kb = 0.0315;
     int n_hi = (int)std::sqrt(budget_kb / ((double)workers * c_kb));
     if (n_hi > MDIM_MAX) n_hi = MDIM_MAX;
     if (n_hi < MDIM_MIN) n_hi = MDIM_MIN;
@@ -260,10 +364,14 @@ static int eigen_gemm_double_max_arm_preinit(struct test *test)
          * 与 svd_cdouble_sve(f23e2fd9)同构: AR 表值是全核口径, 单 worker
          * 自争抢为 1(物理定义); 不折算则 -n 1 显式档裸跑 target 被拉到
          * ~ar 倍 t(knob)(GEMM_T1024_S 本身是 quiet -n 1 口径, 本机单节点
-         * compute 表值 5.0 → 4.76 次迭代), 标准 -t…-n 1 回归路径的单迭代
+         * compute 表值 #506 后为 15 → ~14.3 次迭代; 旧表 5.0 时 4.76),
+         * 标准 -t…-n 1 回归路径的单迭代
          * 语义破坏。auto 分支维持 f6783077 原模型(ar×2×t(n_hi) 不随
-         * worker 数折算——与联合求解 per_solve=run_budget/(ar×2) 同一口
-         * 径, 全框架统一的拓扑表习语)。 */
+         * worker 数折算: 表值 ar 在 -n 1 下只虚抬 desired——有 -t 时被
+         * 框架层覆盖, 无 -t 时 target 与 5×target+30 宽限同涨、单迭代
+         * 时长由 child 侧联合求解的 n(#563 起 -n 1 档 ar=1)决定, 只多
+         * 跑迭代不膨胀单迭代; 原注释「与联合求解 per_solve 同一口径」
+         * 的论据随 #563 闸门失准, 依上述自有理由成立)。 */
         double ar = workers > 1
                 ? sdc_ar_factor(SDC_FAM_COMPUTE_BOUND, sdc_numa_probe()) : 1.0;
         iter_s = ar * 2.0 * GEMM_T1024_S * std::pow((double)knob / 1024.0, 3.0);
@@ -271,48 +379,40 @@ static int eigen_gemm_double_max_arm_preinit(struct test *test)
          * 与 svd_cdouble_sve(9a82f53b)同构: -t 在框架层无条件覆盖
          * desired_duration(sandstone_run.cpp test_duration), 无 min 夹钳时
          * `-t 2000 -O …mdim=<大>` 的 timeout 落 300s floor, 而全核单迭代
-         * = 有效AR×2×t(knob)——本文件下方 CAVEAT 自认 compute 族表值 5.0
-         * 在大足迹下实测低估 3×(有效 AR≈15, 甚至 '~600s' host class),
-         * mdim=4096 全核单迭代 ≈242s(计入立方模型 -9% 低估 ≈264s), 余量
-         * 不足 20%, 表值档 host class 上确定性 SIGQUIT。min=单次全迭代
-         * 模型(无 0.95 裕量), -t 小值档 target 被夹钳到单迭代, timeout
+         * = 有效AR×2×t(knob)——pre-#506 表值 5.0 在大足迹下实测低估
+         * 3×(有效 AR≈15, 甚至 '~600s' host class), mdim=4096 全核单迭代
+         * ≈242s(计入立方模型 -9% 低估 ≈264s), 余量不足 20%, 表值档
+         * host class 上确定性 SIGQUIT。min=单次全迭代模型(无 0.95
+         * 裕量), -t 小值档 target 被夹钳到单迭代, timeout
          * (5×min+30)随之随 knob 缩放。auto 分支不写: auto 单迭代由
          * run_budget=200s×AR 表值设计收在 300s floor 内(本 host class
          * 内存侧先绑住, n_run 非绑定侧)。
-         * 【PR#384 检视 R3, 意见 4440012669】min 的全核口径再乘 CAVEAT
-         * 低估系数(GEMM_AR_CAVEAT_X=3×): 仅表值口径的 min 裕量只有
-         * 433s/264s≈1.6×(mdim=4096 全核 -t 小值档), 而 GEMM_T1024_S 系
-         * 本机 256-bit quiet 定标——VL=128 档实测每迭代慢 1.78×(2026-11-02,
-         * -n 1 -O mdim=2048: 每内层迭代 1.757s→3.133s), 与 CAVEAT 有效
-         * AR≈15 叠加后 kill 阈值 5×ar_table=25 被 15×1.78=26.7 打穿
-         * (计入 T1024 立方模型 -9% 低估更甚), timeout=5×min+30 在该档
-         * 贴线/击穿。min 是反 kill 地板, 须以最坏真实单迭代为口径:
-         * ×3 后 VL=128 叠加最坏仍有 5×15/(15×1.78)≈2.8× 裕量(计入
-         * -9% ≈2.5×)。workers==1 不放大: CAVEAT 3× 是全核争抢效应,
-         * 单 worker 自争抢为 1, -n 1 显式档单迭代语义保持(意见
-         * 4439402781); desired 维持表值标称口径(时间预算目标, 非反
-         * kill 地板)。SVD 侧不加: 其 mem 族表值 25 实测低估仅 1.56×
-         * (39), 5×25/(39×1.78)≈1.8× 裕量仍足。【R4, 意见 4441045425
-         * 复算】计入 SVD 幂律拟合误差 ±2%(1.02) 精化为 1.77×, 打穿
-         * 需 SVD 档因子 ≥125/(39×1.02)≈3.14×; R4 实测 SVD VL=128
-         * 档因子 1.064×(2026-11-04, -n 1 -O mdim=2048 单迭代
-         * 56.06s→59.66s, SDCSHIELD_ARM64_SPEC_MAX_VL=128 原生降档;
-         * GEMM 同法对照 4.18s→5.87s 证降档改变执行)——代入实测因子
-         * 裕量 5×25/(39×1.064×1.02)≈2.95×【R7 勘误, 意见 4464199557:
-         * R4 原记 ≈3.1× 系算术误差(125/42.33=2.95), 裕量=阈值/实测
-         * 档因子同一量】, R3 借用 GEMM 1.78 系保守
-         * 上界(AR 与 tier 反相关不叠加, R3 GEMM 实测)。中间 worker 档
+         * 【PR#384 检视 R3, 意见 4440012669; #506 表重标定后改述】min 的
+         * 全核口径曾再乘 CAVEAT 低估系数(GEMM_AR_CAVEAT_X=3×, 已退役):
+         * 仅表值口径的 min 裕量只有 433s/264s≈1.6×(mdim=4096 全核 -t
+         * 小值档), 而 GEMM_T1024_S 系本机 256-bit quiet 定标——VL=128
+         * 档实测每迭代慢 1.78×(2026-11-02, -n 1 -O mdim=2048: 每内层
+         * 迭代 1.757s→3.133s), 与有效 AR≈15 叠加后旧 kill 阈值
+         * 5×ar_table=25 被 15×1.78=26.7 打穿(计入 T1024 立方模型 -9%
+         * 低估更甚)。#506 把 compute 表值重标定为实测上界 15 后, min
+         * = 表值口径×2×t(knob) 即最坏真实单迭代(数值与旧 5×3 恒等),
+         * VL=128 叠加最坏仍有 5×15/(15×1.78)≈2.8× 裕量(计入 -9%
+         * ≈2.5×)——账目数值不变, 构成自 CAVEAT 加权改为表值直取。
+         * workers==1 不折算(意见 4439402781, 上方): 表值是全核口径,
+         * -n 1 显式档单迭代语义保持; desired 维持表值标称口径(时间
+         * 预算目标, 非反 kill 地板)。SVD 侧对照: 其 mem 族表值已 #506
+         * 重标定为 40(实测最坏 child AR≈39-40 取上界), 裕量
+         * 5×40/(39×1.064×1.02)≈4.73×, 无需任何额外加权。中间 worker 档
          * (1<w<全核) min 随之更保守——二值闸门裁定见意见 4439402800/
          * 4440012653(保守方向, 插值无标定数据反开 kill 窗)。 */
-        test->minimum_duration = (int)(iter_s * 1000.0
-                * (workers > 1 ? GEMM_AR_CAVEAT_X : 1.0));   /* ms */
+        test->minimum_duration = (int)(iter_s * 1000.0);   /* ms */
     } else {
         double ar = sdc_ar_factor(SDC_FAM_COMPUTE_BOUND, sdc_numa_probe());
         iter_s = ar * 2.0 * GEMM_T1024_S * std::pow((double)n_hi / 1024.0, 3.0);
     }
     /* 【PR#384 检视 R5, 意见 4463650400】显式档生效侧澄清: 本 desired
-     * (0.95×iter_s)恒小于上方 min(1.0×iter_s, workers>1 时 3×iter_s
-     * ≈ 3.16×desired), 而框架 test_duration 的 min 夹钳最后执行
+     * (0.95×iter_s)恒小于上方 min(1.0×iter_s ≈ 1.05×desired),
+     * 而框架 test_duration 的 min 夹钳最后执行
      * (sandstone_run.cpp:1879-1880)→ 显式档的 target/timeout 恒由
      * min 决定, 本 desired 在显式档是模型记录值(表值标称口径的时间
      * 预算目标, 见意见 4440012669 裁定), 单独调它不改显式档时长(须调
@@ -357,15 +457,17 @@ static int eigen_gemm_double_max_arm_init(struct test *test)
      * quick mode collapses to MDIM_MIN. run_budget_ms keeps the contract
      * value 200000: on this host class the memory side binds first
      * (n_mem=3364 < n_run~4900-5300), so the time budget is not the
-     * sizing constraint. CAVEAT (fix round 1, 2026-10-28): the
-     * compute-family AR table entry (5.0; 4.4 measured at MEDIUM
-     * footprint) UNDERSTATES ceiling-footprint GEMM — the T6 verification
-     * run's full-core single multiply at N=3364 took ~55-60 s against a
-     * ~4.0 s quiet model, an effective AR of ~15 (3x the table). A host
-     * where the time side binds would size n_run for a 200 s iteration
-     * that really takes ~600 s — past the 300 s hard grace (T5's failure
-     * class). Flagged as T7/T9 input (footprint-aware AR entry or
-     * per-test compensation); no code change in this round. */
+     * sizing constraint. Measurement history (fix round 1 CAVEAT,
+     * 2026-10-28): the pre-#506 compute-family AR table entry (5.0; 4.4
+     * measured at MEDIUM footprint) UNDERSTATED ceiling-footprint GEMM —
+     * the T6 verification run's full-core single multiply at N=3364 took
+     * ~55-60 s against a ~4.0 s quiet model, an effective AR of ~15 (3x
+     * the table). A host where the time side binds would size n_run for
+     * a 200 s iteration that really took ~600 s — past the 300 s hard
+     * grace (T5's failure class). #506 re-calibrated the 1-node compute
+     * entry to the measured ceiling (15), so the time-bound sizing now
+     * lands a real 200 s iteration — the flagged T7/T9 gap is closed at
+     * the table root (this comment is the record). */
     int dim;
     int64_t knob = sdc_knob_or_env_clamped(test, "mdim", MDIM_MIN, MDIM_MAX);
     if (knob > 0) {
@@ -411,14 +513,14 @@ static int eigen_gemm_double_max_arm_init(struct test *test)
     if (test->desired_duration > 0) {
         /* 【PR#384 检视 R6, 意见 4463986196】min 的文案随值走: auto 档
          * 设计不写 min(0 = 无下限, -t/默认时长直接生效), 显式档才有
-         * CAVEAT 加权单迭代下限。 */
+         * 单迭代下限(#506 起为表 AR 口径, CAVEAT 加权已退役)。 */
         log_info("N=%d (~%.2f GB per thread; sized in child init: knob/env, "
                  "else 联合求解 min(n_mem, n_run); preinit desired_duration "
                  "%d ms, minimum_duration %d ms (%s); "
                  "override with -O eigen_gemm_double_max_arm.mdim=N)",
                  dim, gb, test->desired_duration, test->minimum_duration,
                  test->minimum_duration > 0
-                     ? "显式档: CAVEAT 加权单迭代下限, -t 夹钳"
+                     ? "显式档: 表 AR 口径单迭代下限, -t 夹钳"
                      : "auto 档: 设计不设下限, -t/默认时长直接生效");
     } else {
         log_info("N=%d (~%.2f GB per thread; sized in child init: knob/env, "
@@ -468,7 +570,9 @@ DECLARE_TEST(eigen_gemm_double_max_arm, "Eigen max-matrix GEMM payload (double, 
    * estimate from the memory ceiling + measured GEMM iteration model —
    * or from the explicit knob, which the child applies verbatim
    * (issue #352) — (T6: the child sizes the dimension itself via the
-   * joint solver, always <= that ceiling. The run-side do-while — which
+   * joint solver, <= that ceiling wherever the node MemFree/CPU shares
+   * match and VmHWM feedback stays in its deadzone — issue #536,
+   * account in the preinit comment. The run-side do-while — which
    * continues while the deadline has NOT expired — exits after exactly
    * one iteration when dur sits at or below the child's real
    * single-iteration time, the direction the −5% margin takes

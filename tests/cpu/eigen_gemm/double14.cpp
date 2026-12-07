@@ -48,8 +48,10 @@ static int gemm_solve_once(int n)
 /* 矩阵维度: 优先级链同 eigen_gemm_double_dynamic_square
  * (-O eigen_gemm_double14.mdim=N / 配置文件 / 环境变量 / 自适应)。
  * 尺寸只在 test_init 求解一次并缓存进 eigen_test_data.dim——worker
- * 读缓存不重算(T9, 旧链的 run 期重跑自适应路径已删除)。 */
-static int gemm_mdim(struct test *test)
+ * 读缓存不重算(T9, 旧链的 run 期重跑自适应路径已删除)。
+ * is_explicit 出参(issue #488): 显式通道(knob/env)来源时置 true,
+ * 供 sdc_gemm_init_shared 的 bad_alloc 分流(显式值不可降档)。 */
+static int gemm_mdim(struct test *test, bool *is_explicit)
 {
     int64_t v = sdc_knob_int_clamped(test, "mdim", 0, 16, 4096);
     if (v == 0) {
@@ -57,8 +59,10 @@ static int gemm_mdim(struct test *test)
         if (sdc_env_knob_int("eigen_gemm_double14", "mdim", &envv))
             v = (envv < 16) ? 16 : (envv > 4096 ? 4096 : envv);
     }
-    if (v > 0)
+    if (v > 0) {
+        *is_explicit = true;    /* knob(-O/配置文件)/env 显式通道 */
         return (int)v;
+    }
 #if defined(__aarch64__) && defined(__linux__)
     /* 联合求解(T9)——但对本用例刻意不走 RSS 表: double14 的 run 循环
      * 每线程同时驻留 6 个矩阵(l_lhs/l_rhs/l_prod + 循环内 _x/_y/_prod,
@@ -66,8 +70,10 @@ static int gemm_mdim(struct test *test)
      * 其余 6 文件(4 矩阵: l_* 三连 + reroll 乘积 x)的 1.5 倍。RSS 表
      * GEMM_F64(0.0315 KB = 4 矩阵×8B, T6/T9 按 4 矩阵用例差分实测)对
      * 本用例系统性低估 1.5×: 按表值求解 n≈3.5k 时峰值需求 ≈ 74 GiB,
-     * 对 ~46 GiB 节点预算必然 OOM/bad_alloc(run 期分配无 try/catch,
-     * 直接 FAIL)。故走 legacy 三元组通道(fam=SDC_RSS_INVALID)并给
+     * 对 ~46 GiB 节点预算必然 OOM/bad_alloc——T10 后 run 期分配失败已
+     * 降为窄 catch→线程级资源 SKIP(见 run() 内 bad_alloc 分流), 不再
+     * 直接 FAIL, 但退化为资源 SKIP 同样不产出压力覆盖。故走 legacy
+     * 三元组通道(fam=SDC_RSS_INVALID)并给
      * 诚实模型: 8B×6 矩阵×rss_ratio 1.0(差分口径实测 ≈ bytes×矩阵数
      * ×1.03, 见 GEMM_F64 表注释)→ c=48 B/n²/线程; VmHWM 反馈闭环照常
      * 生效(锚 = 该三元组)。若后续把 6 矩阵结构收编进 RSS 表(新增

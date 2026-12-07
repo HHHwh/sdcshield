@@ -36,6 +36,8 @@ routes you; consult it before guessing.
 4. **Plan-driven** — anything beyond a single obvious line: invoke
    `superpowers:writing-plans` first, plan under
    `docs/superpowers/plans/YYYY-MM-DD-<feature>.md`. No plan, no code.
+   例外（用户裁定 2026-11-25）：简单问题直接做，不走 writing-plans
+   （例：研究仓逐字节回迁、单点小改、显而易见修复）。
 5. **x86-64 untouched** — the port is additive (`#elif __aarch64__`, per-arch
    meson guards); widen `#ifdef __x86_64__` to include `__aarch64__` only
    where genuinely shared.
@@ -63,15 +65,11 @@ PKG_CONFIG_PATH=./third-party/eigen5 meson setup builddir --buildtype=release
 # Fresh clone: run the vendored build.sh first (openssl/openblas/sleef/isa-l/
 # acl — see README). Missing install/ degrades gracefully, never hard.
 
-./builddir/sdcshield --list-tests             # default PROD set AFTER spec filtering — host-dependent:
-                                               #   SVE1 host:  647 PROD / 757 q0 / 765 q-1  (2026-11-19 实测, vendored 库
-                                               #               齐备构建; 2026-11-03 旧值 565/675/683 系缺 vendored 库的
-                                               #               降级构建口径——少计 82, 见 README「用例质量分级」footnote)
-                                               #   no-SVE 920:  439 PROD / 547 q0 / 551 q-1  (2026-11-02 历史树值;
-                                               #               本分支树推导 457/565/569——非 SVE 门控 PROD 净增 18,
-                                               #               推导口径见 README footnote; 本构建全量 651 PROD/769 —— crt_builtins 缺席,
-                                               #               libclang_rt 在场的严格源码全量为 653 PROD/771)
-                                               # full dated chain: README「测试用例与检测能力」
+./builddir/sdcshield --list-tests             # default PROD set AFTER spec filtering — host-dependent
+                                               #   (SVE1 host: 565 PROD / 675 q0 / 683 q-1; 14 eigen *_sve2
+                                               #   companions INVISIBLE on this SVE1 host — spec filter precedes
+                                               #   list; no-SVE 920: 458/566/570 — full dated ledger:
+                                               #   docs/evidence/test-count-ledger.md)
 ./builddir/sdcshield -e zstd19 -t 5000        # one test, 5 s, all CPUs
 ./builddir/sdcshield -e zstd19 -t 5000 -n 1   # single-threaded (deterministic)
 ./builddir/sdcshield --quality=-1 -e <test>   # include SKIP-level tests
@@ -81,13 +79,15 @@ PKG_CONFIG_PATH=./third-party/eigen5 meson setup builddir --buildtype=release
 
 Meson changes need `meson setup --reconfigure builddir` before `ninja`.
 Verbose `-v`/`-vv`; logging `-Dlogging_format=yaml|tap|no_output`; full CLI
-incl. undocumented options: `docs/research/usage.md`.
+incl. undocumented options: `docs/research/usage.md` (removed 31f6a99e;
+git history `31f6a99e^` 可取回) — `-h` covers the essentials.
 
 ## Writing tests
 
-Guides: `docs/coding/writing_tests.md` (full); registration
-`docs/research/adding-tests.md`; style `docs/coding/coding_style_guide.md`
-(C++20/C17, GCC-10, no warnings, naming, layout). Minimal pattern:
+Guides: `docs/coding/writing_tests.md` (full; the registration guide was
+removed 31f6a99e — git history `31f6a99e^` 可取回); style
+`docs/coding/coding_style_guide.md` (C++20/C17, GCC-10, no warnings,
+naming, layout). Minimal pattern:
 
 ```c
 #include "sandstone.h"
@@ -122,38 +122,19 @@ END_DECLARE_TEST
   缺 `cpufreq` 时 `--vary-frequency`/`--vary-uncore-frequency` 优雅 SKIP；
   缺 CPU `thermal_zone*` 时 thermal throttle 是 no-op。都不是缺陷。
 - `eigen_svd_double`/`eigen_sparse` full-core flakiness is **FIXED**
-  (2026-10-24, feat/eigen-svd-multithread): both now use the per-thread
-  same-source golden (each worker generates its own input and recomputes the
-  golden on the same thread), so cross-thread Eigen SIMD-path divergence can
-  no longer produce false mismatches. Verified on a 64-core host: full-run
-  green (3x240s x 3 seeds, 10-min x 2 tiers, 300s rerolls) plus gem5-fi FS
-  2-core `eigen_svd_double -n 2` pass. Run full-core; `-n 1` is no longer
-  required. Adaptive dims are jointly sized (2026-10-27,
-  feat/eigen-p0-p3-fix — also cured the full-core auto timeouts
-  `eigen_svd_cdouble_sve` 321s / `eigen_svd_bidiag_sve` 343s; the
-  latter case — and its `SDC_RSS_BIDIAG` table entry — was retired
-  2026-11-02, historical note only):
-  `sdc_joint_dim_slice` = min(n_mem, n_run, clamp) — n_mem from a
-  per-NUMA-node four-source budget (phys×‰ / MemAvailable×0.9 / cgroup
-  v1+v2 / CommitLimit−Committed_AS×0.9 when vm.overcommit_memory=2 —
-  no-op otherwise, issue #310) against measured per-family RSS
-  coefficients (RSS_RATIO_TABLE),
-  n_run from a probe power-law fit × the AR all-core-slowdown table
-  (family×topology), refined by a VmHWM feedback loop (per-slice EMA,
-  median aggregation, 0.7× table floor). Explicit `-O <test>.mdim/n`
-  bypasses sizing; the explicit-knob `[内存越界]`/`[欠压力]`
-  expected-memory warning (the T11 block sits inside the
-  aarch64+linux guard — x86-64 prints none for explicit knobs; the
-  tags themselves also fire on x86-64 from the arch-agnostic
-  `sdc_auto_square_dim`/`sdc_auto_linear_count` adaptive paths)
-  fires only for the ten SVD template-family users (knob routed
-  through the joint layer via `calibrated_auto_dim`) —
-  gemm/sparse/sve callers still short-circuit the knob in
-  their own init (before the arch guard), no warning yet (T11b
-  follow-up; 10/32 eigen cases covered; the fourth bidiag caller was
-  retired with its case 2026-11-02). The pre-fix "ULP-level
-  sporadic failure under full-core multithreading" advice is
-  obsolete.
+  (2026-10-24, feat/eigen-svd-multithread): per-thread same-source golden —
+  cross-thread Eigen SIMD-path divergence can no longer produce false
+  mismatches. Verified on a 64-core host: full-run green (3x240s x 3 seeds,
+  10-min x 2 tiers, 300s rerolls) plus gem5-fi FS 2-core `eigen_svd_double
+  -n 2` pass. Run full-core; `-n 1` is no longer required. Adaptive dims are
+  jointly sized via `sdc_joint_dim_slice` (2026-10-27,
+  feat/eigen-p0-p3-fix; explicit `-O <test>.mdim/n` bypasses sizing; the
+  `[内存越界]`/`[欠压力]` expected-memory warning covers only the ten SVD
+  template-family users) — the algorithm (four-source memory budget,
+  probe fit × AR slowdown, VmHWM EMA loop) and the dated
+  T11/T11b coverage chain: `docs/coding/eigen-tests-internals.md`. The
+  pre-fix "ULP-level sporadic failure under full-core multithreading" advice
+  is obsolete.
 - **Vector capability (SVE/SVE2/SME, VL/SVL tiers) is per-host — probe it,
   never assume it.** Measured lab hosts differ widely: some expose SVE with a
   pinnable VL and no SVE2/SME, some expose the full SVE2 set + SME/SME2 at a
@@ -174,19 +155,13 @@ END_DECLARE_TEST
   register and skip honestly). Override the assumed maximum with
   `SDCSHIELD_ARM64_SPEC_MAX_VL=<bits>` (only lowers; re-probed so an
   unimplemented tier such as 384 falls back to what the kernel grants).
-  The 14 Eigen SVE cases (2026-11-03, feat/eigen-sve-unification) are all
-  tier-locked by the language (fixed-width packets) and built once per tier
-  with a runtime function-pointer dispatch, unified on the per-tier body +
-  dispatcher framework in
-  `tests/cpu/eigen_svd/sandstone_eigen_sve_dispatch.h` (2 pre-existing:
-  `eigen_svd_cdouble_sve`/`eigen_gemm_double_max_arm`; 12 new: BDCSVD×4,
-  JacobiSVD×4 — SKIP-level, GEMM×4; `eigen_svd_bidiag_sve` retired
-  2026-11-02, its purpose eliminated by #410). Every payload runs all
-  four tiers since the vendored-Eigen ptranspose
-  scatter rewrite (issue #410, 2026-11-01: the memory-bridge form read past
-  `buf[N][NC]` when NC > N — 1024-bit NC=8; the scatter form is in bounds
-  for any N/NC and bit-identical in square shapes, gem5-verified at
-  128/256/512/1024 with the 512 checksum reproducing the pre-fix value).
+  The 14 Eigen SVE cases + 14 `_sve2` companions (per-tier dual-compile,
+  dispatcher framework in `sandstone_eigen_sve_dispatch.h`, six-difference
+  companion pattern, armv8.2-a+sve2 march switch + objdump A/B audit,
+  WHILEWR honesty boundary, #410 ptranspose scatter fix):
+  `docs/coding/eigen-tests-internals.md` +
+  `docs/evidence/sve2-companion-objdump-audit.md` (counts ledger:
+  `docs/evidence/test-count-ledger.md`).
   `scripts/check-arm64-requires.py` keeps the tag coverage honest.
 - **`PR_SVE_SET_VL` does not survive `execve()` on this kernel** (measured
   2026-10-27: a launcher that pins to 128-bit and `execvp`s the target shows
@@ -218,28 +193,41 @@ END_DECLARE_TEST
   section. **Read `docs/architecture.md` before touching `framework/`** (fork
   lifecycle, quality gates, feature detection, sysdeps, RAS, RNG).
 - **Writing tests / code style**: `docs/coding/writing_tests.md`,
-  `docs/research/adding-tests.md`, `docs/coding/coding_style_guide.md`.
-- **CLI beyond this file**: `docs/research/usage.md` (all options).
+  `docs/coding/coding_style_guide.md` (registration guide removed 31f6a99e;
+  git history `31f6a99e^` 可取回).
+- **CLI beyond this file**: `-h` covers essentials; the full reference
+  `docs/research/usage.md` was removed 31f6a99e (git history `31f6a99e^` 可取回).
+- **Test knobs** (`-O` runtime test params): full per-test table with legal
+  domains and defaults: `docs/test-knobs.md`.
+- **Evidence ledger** (dated measurement/audit chains extracted 2026-11-18
+  from README/CLAUDE.md main text): `docs/evidence/` — test-count ledger,
+  SVE all-VL campaign, SVE2 companion objdump audit; Eigen test
+  implementation internals (adaptive sizing + SVE dispatch):
+  `docs/coding/eigen-tests-internals.md`.
 - **Build/deploy/multi-OS**: README (quick start, 15-version build);
   `docs/build-deploy-pr-ci/` (design + usermanual + offline deps).
 - **Agent full-automation design** (PR-loop lifecycle, bots, CI sentinel,
-  auto-repair PRs, human merge gate): `docs/build-deploy-pr-ci/agent-full-automation.md`.
+  auto-repair PRs, deterministic merge gate): `docs/build-deploy-pr-ci/agent-full-automation.md`.
 - **Session recovery** (machine may die anytime; persist conclusions to
-  disk): `docs/research/progress-log.md`; fact card in
-  `docs/research/README.md`.
-- **SDC case history**: `docs/cases/` — CPU179 has TWO competing root-cause
-  lineages (OoO register-liveness vs LSU load-return); state which you cite.
-  Also CPU122 (mercurial core), cn23154 (P0→P6 core localization), hpc
-  (counter-example methodology). Excitation/reproduction methodology:
+  disk): the practice doc + fact card (`docs/research/progress-log.md`,
+  `docs/research/README.md`) were removed 31f6a99e (git history `31f6a99e^`
+  可取回).
+- **SDC case history**: CPU179 has TWO competing root-cause lineages (OoO
+  register-liveness vs LSU load-return); state which you cite. Also CPU122
+  (mercurial core), cn23154 (P0→P6 core localization), hpc (counter-example
+  methodology) — the case files (`docs/cases/`) were removed 31f6a99e (git
+  history `31f6a99e^` 可取回). Excitation/reproduction methodology:
   `docs/sdc-excite-reproduce/`.
-- **Microarch/hardware reference**: `docs/cpu/arm64-microarchtecture-internals/`
-  (canonical start; Ch.9 SDC-sensitive units, Ch.10 CPU179 case),
-  `docs/cpu/arm64/kungpeng/` (measured 920 + PMU events),
-  `docs/cpu/arm64/armv8-isa/` (per-instruction), `neoverse-*-trm/`;
-  gem5+CHAOS fault injection: `docs/gem5-doc/`.
+- **Microarch/hardware reference**: the `docs/cpu/` tree
+  (arm64-microarchtecture-internals — canonical start, Ch.9 SDC-sensitive
+  units / Ch.10 CPU179 case; kungpeng measured 920 + PMU events; armv8-isa
+  per-instruction; neoverse TRMs) was removed 31f6a99e (git history
+  `31f6a99e^` 可取回); gem5+CHAOS fault injection: `docs/gem5-doc/`.
 - **Literature rationale** (why these workloads/libs — 31-paper synthesis):
-  `docs/paper/SDC_RESEARCH_for_SDCShield-负载设计.md`; fault-injection experiment
-  plan: `docs/paper/SDC_FAULT_INJECTION_EXPERIMENT_PLAN_CN.md`.
+  `docs/paper/SDC_RESEARCH_for_SDCShield-负载设计.md`; the fault-injection
+  experiment plan was renamed in 38ffee5b to
+  `docs/paper/SDC_RESEARCH_for_FI.md` (pre-rename name
+  `docs/paper/SDC_FAULT_INJECTION_EXPERIMENT_PLAN_CN.md`; history at `38ffee5b^`).
 - **Academic survey** (53-paper full-read taxonomy report, 2026-09):
   `docs/paper/SDC_ACADEMIC_SURVEY_CN.md` — SDC core-characteristics /
   root-cause / fault-mode / detection / handling taxonomies,
@@ -247,17 +235,25 @@ END_DECLARE_TEST
   full-lifecycle implications; per-paper digests:
   `docs/paper/ref-paper-fullread-digest/` (INDEX.md = NN↔PDF map; note
   the 26/27 filename swap).
-- **Theory**: `docs/hypothesis/ARM64-SDC-uArch.md`; **output schema**:
+- **Theory**: the uArch hypothesis doc (`docs/hypothesis/ARM64-SDC-uArch.md`)
+  was removed 31f6a99e (git history `31f6a99e^` 可取回); **output schema**:
   `docs/sdcshield-cpu.schema.json`; **provenance/compliance**:
   `docs/coding/OPEN_SOURCE_PROVENANCE.md`.
-- **Process artifacts**: `docs/superpowers/` (plans/, specs/, inventory/).
-- **PR review-fix loop** (agent-driven: five bots (four external SaaS + the local
-  headless claude adversarial reviewer) → subagent critical triage →
-  fix → loop → human merge; never auto-merge): `docs/build-deploy-pr-ci/pr-loop.md`;
-  engines `scripts/pr_loop.py` + `scripts/pr_local_review.py`（the 5th bot;
-  unattended orchestration is task_loop's); `/pr-loop` and `/dev-loop` commands
-  (`.claude/commands/`) and Trae rules (`.trae/rules/`) are content-twins.
+- **Process artifacts**: `docs/superpowers/plans/` only — specs/ and
+  inventory/ were cleaned out of the repo by 31f6a99e (2026-11-17; recover
+  from git history `31f6a99e^`), and plans/ itself is gitignored (local
+  working artifacts, not committed).
+- **PR review-fix loop** (five bots — four external SaaS + the local
+  headless claude adversarial reviewer → subagent critical triage → fix →
+  loop → merge): `docs/build-deploy-pr-ci/pr-loop.md`; engines
+  `scripts/pr_loop.py` + `scripts/pr_local_review.py` (the 5th bot). Merge
+  red lines (2026-11-13): engine PRs (six green gates) auto squash-merge;
+  docs-only PRs fast-track (`WIP:` title prefix = draft gate); user
+  non-docs PRs NEVER auto-merge; auto-resolving review threads forbidden.
+  `/pr-loop` and `/dev-loop` commands (`.claude/commands/`) and Trae rules
+  (`.trae/rules/`) are content-twins.
 - **task-loop 无人值守任务闭环**（统一编排引擎: CI 红/main 审查/会话/手建
-  issue → agent → PR 闭环;ci_triage 的泛化后继,含迁移说明）:
-  `docs/build-deploy-pr-ci/task-loop.md`;引擎 `scripts/task_loop.py`;
+  issue → agent → PR → 同一检视闭环 → merge 门；nightly pipeline cron
+  `0 23 * * *`，23:00–09:00 三泳道 + merge 门 + 09:00 软停）:
+  `docs/build-deploy-pr-ci/task-loop.md`; 引擎 `scripts/task_loop.py`;
   会话命令 `/dev-loop`。

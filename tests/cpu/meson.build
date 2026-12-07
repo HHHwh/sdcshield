@@ -78,7 +78,7 @@ tests_set_base.add(
         'memory/memcpy1.cpp',
         'memory/memcpy_l1d_size.cpp',
         'memory/memcpy_l2_cache_size.cpp',
-        'memory/memcpy_l3_cache_size.cpp',
+        'L3_cache_920/memcpy_l3_cache_size.cpp',
         'memory/memcpy_sem.cpp',
         'memory/memcpy_shuffle.cpp',
         'memory/memcpy_shuffle_v2.cpp',
@@ -116,6 +116,11 @@ tests_set_base.add(
         # clean EXIT_SKIP ("to be implemented (placeholder): ARM NEON required")
         # on non-aarch64 (x86-64 untouched).
         'load_port/load_port.cpp',
+        # bit-41 address-path SDC fast reproducer (issue #874, 950-machine
+        # campaign). NEON streaming RMW under #ifdef __aarch64__; the DECLARE_
+        # TEST is outside the guard, so the id registers on all arches and
+        # self-skips honestly on non-aarch64 (x86-64 untouched).
+        'misc/bit41_dram_stream_arm.cpp',
     )
 )
 
@@ -165,17 +170,17 @@ tests_set_base.add(
         'mesh/mesh_upi_avx2_asymm_distrib_write_int.cpp',
         'mesh/mesh_upi_avx2_asymm_int.cpp',
         'mesh/mesh_upi_avx2_asymm_write_int.cpp',
-        'mesh/mesh_upi_avx2_read_L3_int.cpp',
-        'mesh/mesh_upi_avx2_read_only_int.cpp',
+        'L3_cache_920/mesh_upi_avx2_read_L3_int.cpp',
+        'L3_cache_920/mesh_upi_avx2_read_only_int.cpp',
         'mesh/mesh_upi_avx2_symm_int.cpp',
-        'mesh/mesh_upi_avx2_write_only_int.cpp',
+        'L3_cache_920/mesh_upi_avx2_write_only_int.cpp',
         'mesh/mesh_upi_avx512_asymm_distrib_int.cpp',
         'mesh/mesh_upi_avx512_asymm_distrib_write_int.cpp',
         'mesh/mesh_upi_avx512_asymm_int.cpp',
-        'mesh/mesh_upi_avx512_asymm_read_L3_int.cpp',
-        'mesh/mesh_upi_avx512_asymm_read_only_int.cpp',
+        'L3_cache_920/mesh_upi_avx512_asymm_read_L3_int.cpp',
+        'L3_cache_920/mesh_upi_avx512_asymm_read_only_int.cpp',
         'mesh/mesh_upi_avx512_asymm_write_int.cpp',
-        'mesh/mesh_upi_avx512_asymm_write_only_int.cpp',
+        'L3_cache_920/mesh_upi_avx512_asymm_write_only_int.cpp',
         'mesh/mesh_upi_avx512_sym.cpp',
         'mesh/mesh_upi_avx512_symm_int.cpp',
         # First FP mesh variant: cross-core shared-data f64
@@ -188,11 +193,11 @@ tests_set_base.add(
         'mesh/mesh_upi_sse_asymm_distrib_write_int.cpp',
         'mesh/mesh_upi_sse_asymm_int.cpp',
         'mesh/mesh_upi_sse_asymm_write_int.cpp',
-        'mesh/mesh_upi_sse_read_L3_int.cpp',
-        'mesh/mesh_upi_sse_read_only_int.cpp',
+        'L3_cache_920/mesh_upi_sse_read_L3_int.cpp',
+        'L3_cache_920/mesh_upi_sse_read_only_int.cpp',
         'mesh/mesh_upi_sse_sym.cpp',
         'mesh/mesh_upi_sse_symm_int.cpp',
-        'mesh/mesh_upi_sse_write_only_int.cpp',
+        'L3_cache_920/mesh_upi_sse_write_only_int.cpp',
     )
 )
 
@@ -327,13 +332,116 @@ tests_set_base.add(
 #     the kernel-shaped repro payload
 #   - cache/cachebounce_sdc, cache_stress_civac (dc civac asm),
 #     memory/mem_disambig_alu (store-forwarding discrimination probe)
+# The 2026-11-16 import brings misc/adaptive_mem_sdc (3-file byte-identical
+# migration from the research repo's working tree).  The 2026-11-25 second
+# backport (research working-tree snapshot, NOT byte-identical: the #868
+# latecomer fstat gate and the @test parblock are autoci-only and were
+# re-applied on top) redefines the str axis as chained copies (str2/3/4 =
+# 2/3/6 copies with asm-volatile reloads), adds the {64K..512K} runtime
+# footprint tiers under a MemAvailable guard, the opt-in PROFILE=stress|soak
+# engine (adaptive_mem_sdc_stress.cpp) and the shared adaptive_sdc_*
+# forensics library (adaptive_mem_sdc_detect.cpp/.h — both support TUs with
+# no DECLARE_TEST of their own; the DECLARE_TEST stays adaptive_mem_sdc):
+# 36-combo rotation SDC test — NEON engine + DECLARE_TEST here, SVE/SVE2
+# engine TU in the dedicated tests_sve_adaptive static_library below (see
+# the SVE library block). HWCAP ladder SVE2>SVE>NEON self-selects at
+# runtime; PROFILE!=standard bypasses ISA routing into the stress engine.
 if host_machine.cpu_family() == 'aarch64'
     tests_set_base.add(
         files(
+            'misc/adaptive_mem_sdc.cpp',
+            'misc/adaptive_mem_sdc_detect.cpp',
+            'misc/adaptive_mem_sdc_stress.cpp',
+            'misc/fmov_train_3ldp_stp.cpp',
+            'misc/fmov_train_3ldr_str.cpp',
+            'misc/fmov_train_ldr_str.cpp',
+            'misc/fmov_train_ldp_stp.cpp',
+            'misc/fmov_train_ldr_str_l2l3.cpp',
+            'misc/fmov_train_ldp_stp_l2l3.cpp',
+            'misc/fmov_train_droop.cpp',
+            'misc/fmov_train_gdroop_ldr_str.cpp',
+            'misc/fmov_train_gdroop_ldp_stp.cpp',
+            'misc/fmov_train_gdroop_ldr_str_intr.cpp',
+            'misc/fmov_train_gdroop_ldp_stp_intr.cpp',
+            'misc/loop_check_m.cpp',
             'misc/mite.cpp',
             'misc/movdq2q.cpp',
             'misc/neon_rot_ldr_at_top.cpp',
             'misc/neon_rot_ldr_at_top_rowmajor.cpp',
+            'misc/neon_rot_ldr_at_top_rowmajor_strfwd.cpp',
+            'misc/neon_rot_ldr_at_top_rowmajor_waw2str.cpp',
+            'misc/neon_rot_ldr_at_top_rowmajor_dstr4.cpp',
+            # L2_cache/ —— 2026-11-26 分支 L2 驻留族回迁（2026-11-27 落 main）：
+            # 19 族 × 128k/256k/512k 三档（block=档位、WIN=2×、每 sweep 随机
+            # 64B 对齐共享偏移滑窗 + 0x5A 污染；标量全窗金身或 src-窗口
+            # memcmp），纯 NEON/标量数据面。恒等直通三族（写侧快检测器 L2 版）：
+            'L2_cache/neon_rot_ldr_at_top_rowmajor_strfwd_l2_128k.cpp',
+            'L2_cache/neon_rot_ldr_at_top_rowmajor_strfwd_l2_256k.cpp',
+            'L2_cache/neon_rot_ldr_at_top_rowmajor_strfwd_l2_512k.cpp',
+            'L2_cache/neon_rot_ldr_at_top_rowmajor_waw2str_l2_128k.cpp',
+            'L2_cache/neon_rot_ldr_at_top_rowmajor_waw2str_l2_256k.cpp',
+            'L2_cache/neon_rot_ldr_at_top_rowmajor_waw2str_l2_512k.cpp',
+            'L2_cache/neon_rot_ldr_at_top_rowmajor_dstr4_l2_128k.cpp',
+            'L2_cache/neon_rot_ldr_at_top_rowmajor_dstr4_l2_256k.cpp',
+            'L2_cache/neon_rot_ldr_at_top_rowmajor_dstr4_l2_512k.cpp',
+            # 1a 波计算底盘八族（rowmajor 谱系 L2 扩展，batch1 模板）：
+            'L2_cache/neon_rot_ldr_at_top_rowmajor_l2_128k.cpp',
+            'L2_cache/neon_rot_ldr_at_top_rowmajor_l2_256k.cpp',
+            'L2_cache/neon_rot_ldr_at_top_rowmajor_l2_512k.cpp',
+            'L2_cache/neon_rot_ldr_at_top_rowmajor_fp64_dump_l2_128k.cpp',
+            'L2_cache/neon_rot_ldr_at_top_rowmajor_fp64_dump_l2_256k.cpp',
+            'L2_cache/neon_rot_ldr_at_top_rowmajor_fp64_dump_l2_512k.cpp',
+            'L2_cache/neon_rot_ldr_at_top_rowmajor_dump_l2_128k.cpp',
+            'L2_cache/neon_rot_ldr_at_top_rowmajor_dump_l2_256k.cpp',
+            'L2_cache/neon_rot_ldr_at_top_rowmajor_dump_l2_512k.cpp',
+            'L2_cache/neon_rot_ldr_at_top_rowmajor_dualcmp_l2_128k.cpp',
+            'L2_cache/neon_rot_ldr_at_top_rowmajor_dualcmp_l2_256k.cpp',
+            'L2_cache/neon_rot_ldr_at_top_rowmajor_dualcmp_l2_512k.cpp',
+            'L2_cache/neon_rot_ldr_at_top_rowmajor_fp64_dup2_l2_128k.cpp',
+            'L2_cache/neon_rot_ldr_at_top_rowmajor_fp64_dup2_l2_256k.cpp',
+            'L2_cache/neon_rot_ldr_at_top_rowmajor_fp64_dup2_l2_512k.cpp',
+            'L2_cache/neon_rot_ldr_at_top_rowmajor_fp64_dup3_l2_128k.cpp',
+            'L2_cache/neon_rot_ldr_at_top_rowmajor_fp64_dup3_l2_256k.cpp',
+            'L2_cache/neon_rot_ldr_at_top_rowmajor_fp64_dup3_l2_512k.cpp',
+            'L2_cache/neon_rot_ldr_at_top_rowmajor_str3_checkall_l2_128k.cpp',
+            'L2_cache/neon_rot_ldr_at_top_rowmajor_str3_checkall_l2_256k.cpp',
+            'L2_cache/neon_rot_ldr_at_top_rowmajor_str3_checkall_l2_512k.cpp',
+            'L2_cache/neon_rot_ldr_at_top_rowmajor_scalar64_l2_128k.cpp',
+            'L2_cache/neon_rot_ldr_at_top_rowmajor_scalar64_l2_256k.cpp',
+            'L2_cache/neon_rot_ldr_at_top_rowmajor_scalar64_l2_512k.cpp',
+            # GPS 标签族：gps_l2（32 位偏移档族自有标签格式）+ k3res_l2
+            # （K3 驻留判别格底盘 L2 版，判别使命退役披露=常驻慢检测器）：
+            'L2_cache/neon_rot_ldr_at_top_rowmajor_gps_l2_128k.cpp',
+            'L2_cache/neon_rot_ldr_at_top_rowmajor_gps_l2_256k.cpp',
+            'L2_cache/neon_rot_ldr_at_top_rowmajor_gps_l2_512k.cpp',
+            'L2_cache/neon_rot_ldr_at_top_rowmajor_k3res_l2_128k.cpp',
+            'L2_cache/neon_rot_ldr_at_top_rowmajor_k3res_l2_256k.cpp',
+            'L2_cache/neon_rot_ldr_at_top_rowmajor_k3res_l2_512k.cpp',
+            # 1b 波 k 系六族（跨距/图案/纯读轴的 L2 版，18 件 24 id）：
+            # k4gap=4 跨距 ldr 前置 8 连 nop（RF 旁路窗臂）/ k4bgap=4 跨距
+            # store 背靠背（ALU→store-data 旁路臂）/ k5far=5 跨距远邻 /
+            # k5inter_rand=5 跨距随机交错 / k7pattern=zero/one/hiham 三图案
+            # ×3 档=9 id（第四格 k7p_rand 故意不移植=字节同假象克隆）/
+            # k2pureload=纯读风暴臂（热环零 store）。0102 病核 179 协议见
+            # 各件头注（本机按健康机全核）。
+            'L2_cache/neon_rot_ldr_at_top_rowmajor_k4gap_l2_128k.cpp',
+            'L2_cache/neon_rot_ldr_at_top_rowmajor_k4gap_l2_256k.cpp',
+            'L2_cache/neon_rot_ldr_at_top_rowmajor_k4gap_l2_512k.cpp',
+            'L2_cache/neon_rot_ldr_at_top_rowmajor_k4bgap_l2_128k.cpp',
+            'L2_cache/neon_rot_ldr_at_top_rowmajor_k4bgap_l2_256k.cpp',
+            'L2_cache/neon_rot_ldr_at_top_rowmajor_k4bgap_l2_512k.cpp',
+            'L2_cache/neon_rot_ldr_at_top_rowmajor_k7pattern_l2_128k.cpp',
+            'L2_cache/neon_rot_ldr_at_top_rowmajor_k7pattern_l2_256k.cpp',
+            'L2_cache/neon_rot_ldr_at_top_rowmajor_k7pattern_l2_512k.cpp',
+            'L2_cache/neon_rot_ldr_at_top_rowmajor_k5far_l2_128k.cpp',
+            'L2_cache/neon_rot_ldr_at_top_rowmajor_k5far_l2_256k.cpp',
+            'L2_cache/neon_rot_ldr_at_top_rowmajor_k5far_l2_512k.cpp',
+            'L2_cache/neon_rot_ldr_at_top_rowmajor_k5inter_rand_l2_128k.cpp',
+            'L2_cache/neon_rot_ldr_at_top_rowmajor_k5inter_rand_l2_256k.cpp',
+            'L2_cache/neon_rot_ldr_at_top_rowmajor_k5inter_rand_l2_512k.cpp',
+            'L2_cache/neon_rot_ldr_at_top_rowmajor_k2pureload_l2_128k.cpp',
+            'L2_cache/neon_rot_ldr_at_top_rowmajor_k2pureload_l2_256k.cpp',
+            'L2_cache/neon_rot_ldr_at_top_rowmajor_k2pureload_l2_512k.cpp',
             'misc/neon_rot_ldr_at_top_rowmajor_k5inter_rand.cpp',
             'misc/neon_rot_ldr_at_top_rowmajor_k7pattern.cpp',
             'misc/neon_rot_ldr_at_top_rowmajor_k3res.cpp',
@@ -344,10 +452,20 @@ if host_machine.cpu_family() == 'aarch64'
             'cache/cache_stress_civac.cpp',
             'cache/cache_stress_clflush_2.cpp',
             'cache/cache_stress_memcpy_2.cpp',
-            'cache/llcstress.cpp',
-            'cache/llc_randomized_load.cpp',
-            'cache/llc_uniform_load.cpp',
-            'cache/l3_execute.cpp',
+            'L3_cache_920/llcstress.cpp',
+            'L3_cache_920/llc_randomized_load.cpp',
+            'L3_cache_920/llc_uniform_load.cpp',
+            'L3_cache_920/l3_execute.cpp',
+            # adaptive_l3_sdc (2026-11-18): adaptive_mem_sdc runtime
+            # chassis (21-combo shm rotation: combat/test/verify, KEY/
+            # MODE/TEST_SLICE/ORDER/COMBO/VERIFY/COVFILE env contract)
+            # with the L3_cache_920 load patterns as the engine layer
+            # (7 patterns x scalar/NEON/FP64 datapaths, each pattern
+            # semantically identical to its parent test in this
+            # directory).  NOTE: no .fracture_loop_count override in the
+            # test — the rotation model relies on the framework's
+            # default auto-fracture re-forking short-lived children.
+            'L3_cache_920/adaptive_l3_sdc.cpp',
             'cache/flushed_memcpy.cpp',
             'cache/flushed_memcpy_bis.cpp',
             'cache/sfence.cpp',
@@ -391,6 +509,9 @@ if host_machine.cpu_family() == 'aarch64'
             'misc/neon_rot_ldr_at_top_robfill.cpp',
             'misc/neon_rot_ldr_at_top_rowmajor_dualcmp.cpp',
             'misc/neon_rot_ldr_at_top_rowmajor_dump.cpp',
+            'misc/neon_rot_ldr_at_top_rowmajor_fp64_dump.cpp',
+            'misc/neon_rot_ldr_at_top_rowmajor_fp64_dup2.cpp',
+            'misc/neon_rot_ldr_at_top_rowmajor_fp64_dup3.cpp',
             'misc/neon_rot_ldr_at_top_rowmajor_gps.cpp',
             'misc/neon_rot_ldr_at_top_rowmajor_k2pureload.cpp',
             'misc/neon_rot_ldr_at_top_rowmajor_k4bgap.cpp',
@@ -404,6 +525,7 @@ if host_machine.cpu_family() == 'aarch64'
             'misc/neon_rot_ldr_at_top_sub.cpp',
             'misc/neon_rot_ldr_at_top_tlbstress.cpp',
             'misc/neon_rot_ldr_rand_thread.cpp',
+            'misc/neon_rot_ldp.cpp',
             'misc/neon_rot_nop_gap.cpp',
             'misc/neon_rot_stale_reload.cpp',
             'misc/neon_rot_store_only.cpp',
@@ -565,8 +687,10 @@ tests_set_skx.add(
 
 # ARM64 SVE-backed Eigen cases (the SVE counterparts of the NEON
 # eigen_svd/eigen_svd_jacobi/eigen_gemm families; 2 pre-existing + 12
-# added 2026-11-03 by the eigen SVE unification); only built on aarch64
-# (see the SVE build block below). These 14 files are the DISPATCH TUs —
+# added 2026-11-03 by the eigen SVE unification, each joined 2026-11-13
+# by an _sve2 companion from feat/eigen-sve2-companion); only built on
+# aarch64 (see the SVE build block below). These 28 files are the
+# DISPATCH TUs (14 SVE-family + 14 _sve2 companions) —
 # the only members of tests_sve from this block — and are deliberately
 # vector-length agnostic: they hold no
 # Eigen SVE types, so tests_sve compiles them with march_sve_dispatch
@@ -587,19 +711,33 @@ tests_set_sve.add(
     when : eigen3_dep,
     if_true : files(
         'eigen_gemm/gemm_double_max_arm.cpp',
+        'eigen_gemm/gemm_double_max_arm_sve2.cpp',
         'eigen_gemm/gemm_double_dynamic_square_sve.cpp',
+        'eigen_gemm/gemm_double_dynamic_square_sve2.cpp',
         'eigen_gemm/gemm_float_dynamic_square_sve.cpp',
+        'eigen_gemm/gemm_float_dynamic_square_sve2.cpp',
         'eigen_gemm/gemm_cdouble_dynamic_square_sve.cpp',
+        'eigen_gemm/gemm_cdouble_dynamic_square_sve2.cpp',
         'eigen_gemm/gemm_double14_sve.cpp',
+        'eigen_gemm/gemm_double14_sve2.cpp',
         'eigen_svd/svd_cdouble_sve.cpp',
+        'eigen_svd/svd_cdouble_sve2.cpp',
         'eigen_svd/svd_double_sve.cpp',
+        'eigen_svd/svd_double_sve2.cpp',
         'eigen_svd/svd_double2_sve.cpp',
+        'eigen_svd/svd_double2_sve2.cpp',
         'eigen_svd/svd_float_sve.cpp',
+        'eigen_svd/svd_float_sve2.cpp',
         'eigen_svd/svd_fvectors_sve.cpp',
+        'eigen_svd/svd_fvectors_sve2.cpp',
         'eigen_svd_jacobi/svd_cdouble_sve.cpp',
+        'eigen_svd_jacobi/svd_cdouble_sve2.cpp',
         'eigen_svd_jacobi/svd_double_sve.cpp',
+        'eigen_svd_jacobi/svd_double_sve2.cpp',
         'eigen_svd_jacobi/svd_float_sve.cpp',
+        'eigen_svd_jacobi/svd_float_sve2.cpp',
         'eigen_svd_jacobi/svd_fvectors_sve.cpp',
+        'eigen_svd_jacobi/svd_fvectors_sve2.cpp',
     )
 )
 
@@ -905,8 +1043,30 @@ if host_machine.cpu_family() == 'aarch64'
     )
 endif
 
-# neon_memcpy_cache/（原 arm_add/，2026-11-03 lock/memcpy-cache 拆分迁移）
-# —— 2026-11-02 用户规格 10 测试中查重后落地的 7 个（3 个已存在
+# vmcore_repro/ —— 基于 /home/sdc/wangxu/qiling-vmcore 现网鲲鹏 920 vmcore
+# 病机解剖新增的 5 项差分/内核等价复现测试：
+#   - qspinlock_lse_coherence / qspinlock_llsc_coherence：32-bit qspinlock
+#     混合位宽（1B/2B/4B）与 MCS qnode 一致性差分（Case 2/3/13 孤立 waiter & 幽灵锁）
+#   - sched_rq_curr_coherence：rq->curr 8B 指针残留与 3 级 cgroup SE 根失配
+#     （Case 1/6/7/8/11 find_matching_se + Case 10 !se->on_rq / 位翻转）
+#   - cfs_rbtree_list_coherence：CFS rb_root_cached + cfs_tasks 双向链表
+#     跨 CPU double_rq_lock 迁移一致性（Case 4/5/9/20261103rbcx & sanxia）
+#   - kernel_sched_qspin_repro（BETA）：跨 NUMA 迁移 + futex + epoll + /proc
+#     实核态路径压测（支持 -n 1 与全核并行，恢复线程亲和性掩码）。
+# 全组仅 aarch64 构建，x86-64 参考集完全不受影响。
+if host_machine.cpu_family() == 'aarch64'
+    tests_set_base.add(
+        files(
+            'vmcore_repro/qspinlock_lse_coherence.cpp',
+            'vmcore_repro/qspinlock_llsc_coherence.cpp',
+            'vmcore_repro/sched_rq_curr_coherence.cpp',
+            'vmcore_repro/cfs_rbtree_list_coherence.cpp',
+            'vmcore_repro/kernel_sched_qspin_repro.cpp',
+        )
+    )
+endif
+
+# neon_memcpy_cache/（原 arm_add/，2026-11-19 目录改名）—— 2026-11-02 用户规格 10 测试中查重后落地的 7 个（3 个已存在
 # 不重复实现：atomic_simd_128/256_unaligned、spinlock_unaligned）。
 # A 组 5 个 = str 失效故障报告五维探针（跨域写可见性 / 三层回读丢写 /
 # 锁+屏障路径丢写 / 低占空比跨 die / 高密度多宽度 str 批）；B 组 2 个 =
@@ -927,14 +1087,15 @@ if host_machine.cpu_family() == 'aarch64'
             'neon_memcpy_cache/cache_stress_memcpy_2_neon.cpp',
             'neon_memcpy_cache/flushed_memcpy_neon.cpp',
             'neon_memcpy_cache/flushed_memcpy_bis_neon.cpp',
-            'neon_memcpy_cache/llcstress_neon.cpp',
-            'neon_memcpy_cache/llc_randomized_load_neon.cpp',
-            'neon_memcpy_cache/llc_uniform_load_neon.cpp',
-            'neon_memcpy_cache/l3_execute_neon.cpp',
+            'L3_cache_920/llcstress_ddr_256m_neon.cpp',
+            'L3_cache_920/llc_randomized_load_neon.cpp',
+            'L3_cache_920/llc_uniform_load_neon.cpp',
+            'L3_cache_920/l3_execute_neon.cpp',
             'neon_memcpy_cache/sfence_neon.cpp',
             'neon_memcpy_cache/store_visibility_cross_class_neon.cpp',
             'neon_memcpy_cache/store_lost_write_detect_neon.cpp',
             'neon_memcpy_cache/barrier_after_lock_store_neon.cpp',
+            'neon_memcpy_cache/barrier_after_lock_store_neon_2.cpp',
             'neon_memcpy_cache/low_load_cache_pressure_neon.cpp',
             'neon_memcpy_cache/str_instruction_stress_neon.cpp',
             'neon_memcpy_cache/cache_stress_clflush_neon.cpp',
@@ -948,37 +1109,10 @@ if host_machine.cpu_family() == 'aarch64'
             'neon_memcpy_cache/memcpy1_neon.cpp',
             'neon_memcpy_cache/memcpy_l1d_size_neon.cpp',
             'neon_memcpy_cache/memcpy_l2_cache_size_neon.cpp',
-            'neon_memcpy_cache/memcpy_l3_cache_size_neon.cpp',
+            'L3_cache_920/memcpy_l3_cache_size_neon.cpp',
             'neon_memcpy_cache/memcpy_sem_neon.cpp',
             'neon_memcpy_cache/memcpy_shuffle_neon.cpp',
             'neon_memcpy_cache/memcpy_shuffle_v2_neon.cpp',
-        )
-    )
-endif
-
-# neon_lock/ —— lock 家族（spinlock_stress / spinlock_rmw / lockless_cmpxchg）
-# 的 NEON 变体（lock_arm pass，2026-11-03）：锁协议（CAS/ldaxr-stxr/xchg 获锁
-# 与带屏障释放）与原版逐字一致——它是测试对象，无 NEON 等价物；锁内新增
-# per-thread NEON 向量槽 RMW（asm ldr/str %q，NEON 数据通路抬升临界区切换
-# 功耗，arm_add 激励谱系），原版全部校验（共享计数器 vs 本地总和）逐字保留
-# 并新增向量槽 = local_sum 低 32 位校验。even_odd 文件含 even/odd 两测试，
-# 共 12 文件 13 测试。顶层 #include <arm_neon.h>，仅 aarch64 构建
-# （spinlock_add/ 同款门）——x86-64 不含。
-if host_machine.cpu_family() == 'aarch64'
-    tests_set_base.add(
-        files(
-            'neon_lock/lockless_cmpxchg16b_neon.cpp',
-            'neon_lock/lockless_cmpxchg8b_neon.cpp',
-            'neon_lock/lockless_cmpxchg_neon.cpp',
-            'neon_lock/spinlock_rmw_cmpxchg_neon.cpp',
-            'neon_lock/spinlock_rmw_cmpxchg_pause_neon.cpp',
-            'neon_lock/spinlock_rmw_xchg_neon.cpp',
-            'neon_lock/spinlock_rmw_xchg_pause_neon.cpp',
-            'neon_lock/spinlock_stress_bts_neon.cpp',
-            'neon_lock/spinlock_stress_cmpxchg16b_neon.cpp',
-            'neon_lock/spinlock_stress_cmpxchg_even_odd_neon.cpp',
-            'neon_lock/spinlock_stress_cmpxchg_neon.cpp',
-            'neon_lock/spinlock_stress_neon.cpp',
         )
     )
 endif
@@ -1099,6 +1233,157 @@ tests_set_base.add(
     )
 )
 
+
+# neon_lock/（原 lock_arm/，2026-11-19 目录改名）—— 2026-11-03 spinlock/lock 族的 NEON 扩展（锁协议原样保留——
+# CAS/ldaxr-stxr/xchg 获取与屏障释放正是被测对象且无 NEON 等价；锁内/
+# 原子更新旁新增 per-thread uint32x4 向量槽 payload（asm ld_vec/st_vec），
+# 原版全部校验保留 + 新增槽 == local_sum 低 32 位校验。仅 aarch64。
+if host_machine.cpu_family() == 'aarch64'
+    tests_set_base.add(
+        files(
+            'neon_lock/spinlock_stress_neon.cpp',
+            'neon_lock/spinlock_stress_bts_neon.cpp',
+            'neon_lock/spinlock_stress_cmpxchg_neon.cpp',
+            'neon_lock/spinlock_stress_cmpxchg_even_odd_neon.cpp',
+            'neon_lock/spinlock_stress_cmpxchg16b_neon.cpp',
+            'neon_lock/spinlock_rmw_cmpxchg_neon.cpp',
+            'neon_lock/spinlock_rmw_cmpxchg_pause_neon.cpp',
+            'neon_lock/spinlock_rmw_xchg_neon.cpp',
+            'neon_lock/spinlock_rmw_xchg_pause_neon.cpp',
+            'neon_lock/lockless_cmpxchg_neon.cpp',
+            'neon_lock/lockless_cmpxchg8b_neon.cpp',
+            'neon_lock/lockless_cmpxchg16b_neon.cpp',
+        )
+    )
+endif
+
+# memory-access/ —— 2026-11-04 尾部访存对探针家族：负载头是扫描变量
+# （随机/步长 ldr 扫、纯 str 流、copy 交替、dc-civac 维护、屏障流、
+# ldaxr/stxr 独占对、stnp NT 流、固定 NEON ALU 链），尾部统一
+# str→str / ldr→str→str 背靠背 asm 探针（≤2 周期 store→load 转发窗口）
+# + init 快照 golden + 段轮转防折叠（ma_tail_probe.h）。针对实测故障
+# 签名：负载结束后连续访存对中第二个写回错位。仅 aarch64。
+#
+# 注：2026-11-04 增补的 ma_l2evict_{rev,2src,plain} / ma_src_overl2 四个
+# 基测试曾长期为 co-worker 未提交 WIP（其 FP64 变体先行落地，见下方
+# fp64/ 块）；2026-11-21 基测试连同 meson 注册一并入库（11-04 判别格
+# 战役产物，两阶段验证全过、判读 A 落定——档案 docs/runs/
+# 20261104_l2evict_validation/，本地）；2026-11-26 自 feat/migrate-
+# opendcdiag-tests 分支回迁 main。
+if host_machine.cpu_family() == 'aarch64'
+    tests_set_base.add(
+        files(
+            'memory-access/ma_ldr_random.cpp',
+            'memory-access/ma_ldr_stride.cpp',
+            'memory-access/ma_str_stream.cpp',
+            'memory-access/ma_copy_stream.cpp',
+            'memory-access/ma_civac.cpp',
+            'memory-access/ma_barrier.cpp',
+            'memory-access/ma_atomic.cpp',
+            'memory-access/ma_nt.cpp',
+            'memory-access/ma_alu_fixed.cpp',
+            'memory-access/ma_l2evict_rev.cpp',
+            'memory-access/ma_l2evict_2src.cpp',
+            'memory-access/ma_l2evict_plain.cpp',
+            'memory-access/ma_src_overl2.cpp',
+        )
+    )
+endif
+
+# fp64/ —— 2026-11-10 FP64 数据通路变体家族：arm_add/lock_arm/memory-access
+# 三目录探针的 _fp64 改造版（arm_add 现名 neon_memcpy_cache、lock_arm 现
+# 名 neon_lock；A 类：ALU 消费端换 FP64 四槽轮转
+# add/sub/mul/rev-sub——整数口→FP 口；B 类：载荷寄存器通路换 FP 寄存器），
+# load/store 骨架与检测语义逐字节保持父测试。golden 遵守 issue #373
+# 标量独立重算纪律（纯 C +,-,* 编译为 FADD/FSUB/FMUL D，与向量形式共享
+# pseudocode 位级一致；弃 fmax——std::fmax 实现自由度可破坏标量 golden 的
+# 双 NaN 位级一致性）。仅 aarch64。
+if host_machine.cpu_family() == 'aarch64'
+    tests_set_base.add(
+        files(
+            'fp64/ma_l2evict_2src_fp64.cpp',
+            'fp64/ma_src_overl2_fp64.cpp',
+            'fp64/ma_l2evict_rev_fp64.cpp',
+            'fp64/ma_alu_fixed_fp64.cpp',
+            # lock_arm（现 neon_lock）pass: lock/CAS protocol bit-level untouched; slot RMW
+            # vaddq_u32 -> vaddq_f64, plain-counter variants double+FADD
+            # (exact domain < 2^53), pack variants keep integer packing.
+            'fp64/spinlock_stress_neon_fp64.cpp',
+            'fp64/spinlock_stress_cmpxchg_neon_fp64.cpp',
+            'fp64/spinlock_stress_cmpxchg_even_odd_neon_fp64.cpp',
+            'fp64/spinlock_stress_bts_neon_fp64.cpp',
+            'fp64/spinlock_stress_cmpxchg16b_neon_fp64.cpp',
+            'fp64/spinlock_rmw_cmpxchg_neon_fp64.cpp',
+            'fp64/spinlock_rmw_cmpxchg_pause_neon_fp64.cpp',
+            'fp64/spinlock_rmw_xchg_neon_fp64.cpp',
+            'fp64/spinlock_rmw_xchg_pause_neon_fp64.cpp',
+            'fp64/lockless_cmpxchg_neon_fp64.cpp',
+            'fp64/lockless_cmpxchg8b_neon_fp64.cpp',
+            'fp64/lockless_cmpxchg16b_neon_fp64.cpp',
+            # arm_add（现 neon_memcpy_cache）A-class: consumer ALU re-typed to the FP64 pipe
+            'fp64/cachebounce_neon_fp64.cpp',
+            'L3_cache_920/llcstress_ddr_512m_neon_fp64.cpp',
+            'L3_cache_920/l3_execute_neon_fp64.cpp',
+            'fp64/mem_disambig_alu_neon_fp64.cpp',
+            'fp64/store_visibility_cross_class_neon_fp64.cpp',
+            # L3_cache_920 FP64 expansion (2026-11-18, user directive):
+            # every L3-capable test's f64x2 datapath twin — dynamic L3
+            # windows / 4MB shared arrays / golden k-space sums, the
+            # 2026-11-17/18 L3-capability design born from the start.
+            # Parents: tests/cpu/L3_cache_920/ (canonical) + arm_add
+            #（现 neon_memcpy_cache）NEON twins; see that directory's README.
+            'L3_cache_920/llc_randomized_load_neon_fp64.cpp',
+            'L3_cache_920/llc_uniform_load_neon_fp64.cpp',
+            # 2026-12-03: retired the redundant memcpy_l3_cache_size_neon_fp64
+            # copy twin; its slot now carries the dynamic L3-total-fill test.
+            'L3_cache_920/l3_total_fill_neon_fp64.cpp',
+            'L3_cache_920/mesh_upi_avx2_read_L3_neon_fp64.cpp',
+            'L3_cache_920/mesh_upi_avx512_asymm_read_L3_neon_fp64.cpp',
+            'L3_cache_920/mesh_upi_avx2_write_only_neon_fp64.cpp',
+            'L3_cache_920/mesh_upi_sse_write_only_neon_fp64.cpp',
+            'L3_cache_920/mesh_upi_avx512_asymm_write_only_neon_fp64.cpp',
+            # memory-access B-class: tail access pair + load heads on the
+            # FP-register datapath (d-reg ldr/str, ldaxr/fadd/stxr,
+            # stnp d,d), shared ma_tail_probe_fp64.h bit-exact golden
+            'fp64/ma_ldr_stride_fp64.cpp',
+            'fp64/ma_ldr_random_fp64.cpp',
+            'fp64/ma_atomic_fp64.cpp',
+            'fp64/ma_barrier_fp64.cpp',
+            'fp64/ma_civac_fp64.cpp',
+            'fp64/ma_nt_fp64.cpp',
+            # arm_add（现 neon_memcpy_cache）B-class probes: payload re-typed to the FP-register
+            # datapath (str/ldr %d0 scalar, f64x2 vectors); lock/ver/marker
+            # protocols bit-level untouched.  mem_disambiguation_neon
+            # re-audited to C-class (q-register bit-pattern IO: the f64
+            # retype is a compile-time no-op) — honestly skipped.
+            'fp64/barrier_after_lock_store_fp64.cpp',
+            'fp64/barrier_after_lock_store_neon_fp64.cpp',
+            'fp64/barrier_after_lock_store_neon_2_fp64.cpp',
+            'fp64/low_load_cache_pressure_fp64.cpp',
+            'fp64/low_load_cache_pressure_neon_fp64.cpp',
+            'fp64/store_lost_write_detect_fp64.cpp',
+            'fp64/store_lost_write_detect_neon_fp64.cpp',
+            'fp64/store_visibility_cross_class_fp64.cpp',
+            'fp64/str_instruction_stress_fp64.cpp',
+            'fp64/str_instruction_stress_neon_fp64.cpp',
+            # Task 6 re-audited: the q-pass-through _neon family members
+            # (clflush_neon/_2, flushed×2, llc_load×2, mfence×2) are honest
+            # no-ops under an f64 re-view — skipped.  Real B-class only:
+            'fp64/cache_stress_clflush_fp64.cpp',
+            'fp64/sfence_neon_fp64.cpp',
+            # gather family: the s32-lane members re-typed to f64 lanes
+            # (4B->8B element width, LD1/ST1 {Vt.D} lanes; the in-register
+            # multiply moves to the FP unit).  i64 members skipped: LD1/ST1
+            # {Vt.D} is encoding-identical for s64/f64 lanes (no-op); f32
+            # members duplicate the existing f64 members; f64/pd are FP64.
+            'fp64/gather_i32_fp64.cpp',
+            'fp64/gatherscatter_i32_fp64.cpp',
+            # user-recipe excitation probe (2026-11-12): 2 ldr + 4 ext + 1 stp
+            'fp64/fp64_2ldr_4ext_stp.cpp',
+        )
+    )
+endif
+
 tests_config_base = tests_set_base.apply(tests_config)
 
 # libatomic provides the __atomic_load_16 / __atomic_store_16 /
@@ -1109,6 +1394,22 @@ tests_config_base = tests_set_base.apply(tests_config)
 # these calls unless compiled with -mcx16. required:false keeps the build
 # working on toolchains that inline 128-bit atomics natively.
 atomic_lib = cc.find_library('atomic', required : false)
+
+# shm_open — used by adaptive_mem_sdc / adaptive_l3_sdc for cross-fork named
+# shared memory (siblings each mmap independently, so MAP_ANONYMOUS is not a
+# substitute) — lives in librt on glibc < 2.34 (openEuler 20.03 images:
+# glibc 2.28; Multi-OS Verify run 44683247314, all five 20.03 jobs died at
+# the final link with "undefined reference to `shm_open'" in exactly these
+# two tests). glibc 2.34 folded shm_open into libc, so 22.03/24.03 and any
+# newer toolchain link without it. Probe instead of linking unconditionally:
+# hosts whose libc already provides it keep an unchanged link line, and only
+# the genuinely affected toolchains gain -lrt (mirrors the libatomic guard
+# above; x86-64 is left untouched per CLAUDE.md rule 5).
+rt_lib = []
+if host_machine.cpu_family() != 'x86_64' and not cc.has_function('shm_open', prefix: '#include <sys/mman.h>')
+    rt_lib = cc.find_library('rt')
+endif
+
 
 tests_base_a = static_library(
     'tests_base',
@@ -1121,6 +1422,7 @@ tests_base_a = static_library(
         tests_config_base.dependencies(),
         boost_dep,
         atomic_lib,
+        rt_lib,
         isal_lib,
         openblas_dep,
         sleef_dep,
@@ -1250,9 +1552,11 @@ if host_machine.cpu_family() == 'x86_64'
 endif
 
 # ARM64 SVE build block: mirror of the x86 SKX/HSW blocks above. Compiles the
-# per-tier payloads of the 14 Eigen SVE cases (2 pre-existing + 12 added
-# 2026-11-03 by the eigen SVE unification; their dispatch TUs are loaded
-# into tests_sve above) against Eigen's SVE packet backend
+# per-tier payloads of the 14 Eigen SVE cases and their 14 _sve2 companions
+# (28 dispatch TUs in tests_sve above — the 14 SVE cases are 2 pre-existing
+# + 12 added 2026-11-03 by the eigen SVE unification, the 14 _sve2
+# companions were added 2026-11-13 by feat/eigen-sve2-companion; both
+# families share these 10 body sources) against Eigen's SVE packet backend
 # (-DEIGEN_ARM64_USE_SVE) with a fixed vector length, renaming the Eigen
 # namespace per tier so the variants link beside each other and the NEON
 # baseline without symbol clashes. Eigen's SVE packets are compile-time
@@ -1263,6 +1567,23 @@ endif
 # tests_eigen_<pfx>_vl<N> static libraries, and the vector-length-agnostic
 # dispatchers pick the variant that matches the worker's pinned tier at run
 # time.
+# Dual-target extension (2026-11-12, SVE2 companion design): the same table
+# is additionally compiled for the armv8.2-a+sve2 target as
+# tests_eigen_<pfx>_sve2_vl<N> libraries (Eigen namespace EigenSVE2<N>, body
+# symbol namespace <pfx>_sve2_vl<N>) for the _sve2 companion cases; the sve
+# rows keep their library names and args byte-identical. Honesty boundary
+# (corrected 2026-11-17): the sve2 libraries recompile the same SVE1-subset
+# stress bodies for backward-compatible execution on SVE2 hardware — but
+# GCC idiom-recognizes the Eigen copy plumbing (call_assignment/
+# gemm_pack_rhs aliasing-checked copy loops) into WHILEWR, an SVE2-only
+# address-overlap instruction: 1549 instances in 35/40 libraries, present
+# since #661 (armv9-a+sve2) and per-library identical after the
+# armv8.2-a+sve2 switch (the earlier "objdump-audited: zero SVE2-only"
+# claim missed this class; caught by the binutils SVE1-only assembler
+# gate). Runtime is unaffected (HWCAP2_SVE2-gated, executes only on SVE2
+# hardware). The libraries still provide an SVE2-gated entry point, a
+# compile-target declaration and the future hook for an Eigen SVE2
+# backend — NOT SVE2-only datapath coverage.
 if host_machine.cpu_family() == 'aarch64'
     # --- Eigen payload: one instantiation per VL tier, table-driven --------
     # Eigen's SVE packet types are compile-time fixed-width and appear as
@@ -1280,7 +1601,7 @@ if host_machine.cpu_family() == 'aarch64'
     # shape, so all four tiers are built.
     # Table-driven (2026-11-02 eigen SVE unification, design §3):
     #   [body-source, namespace-prefix, eigen_stack_limit_1024]
-    #   — library name = tests_eigen_<pfx>_vl<t>
+    #   — library name = tests_eigen_<pfx>[_sve2]_vl<t>
     # The existing svd/gemm prefixes keep their library names; the per-tier
     # symbol namespace is now injected uniformly as
     # -DEIGEN_SVE_BODY_NS=<pfx>_vl<t> (the body TUs' old
@@ -1322,44 +1643,59 @@ if host_machine.cpu_family() == 'aarch64'
         body_src = spec[0]
         pfx = spec[1]
         stack_limit_1024 = spec[2]
-        foreach tier : ['128', '256', '512', '1024']
-            eigen_tier_args = [
-                '-march=armv8.2-a+sve',
-                '-msve-vector-bits=' + tier,
-                '-DEIGEN_ARM64_SVE_VL=' + tier,
-                '-DEigen=EigenSVE' + tier,
-                '-DEIGEN_SVE_BODY_NS=' + pfx + '_vl' + tier,
-            ]
-            # issue #520: only the f32 SVD bodies exceed Eigen's 128 KiB
-            # stack sentinel at VL=1024 (see the table comment above).
-            if tier == '1024' and stack_limit_1024 != 0
-                eigen_tier_args += [
-                    '-DEIGEN_STACK_ALLOCATION_LIMIT=' + stack_limit_1024.to_string(),
+        # [suffix, march, Eigen-ns-prefix]: sve keeps the existing
+        # names/args byte-identical; sve2 adds the armv8.2-a+sve2 target
+        # (NOT armv9-a+sve2: the armv9-a base name needs GCC 11+, which
+        # broke the GCC-10 Multi-OS Verify images 2026-11-10..17
+        # — cc1plus "unknown value 'armv9-a+sve2' for '-march'",
+        # run 44011713221. SVE2 has been a plain -march extension on
+        # the armv8.x-a base since GCC 10; the gcc-12 objdump A/B audit
+        # (2026-11-17, same-source full builds, compile flags verified
+        # identical modulo march) shows all 40 libraries differ in raw
+        # disassembly (branch-offset/address shifts + scalar
+        # scheduling reorder, ~10.2k lines total); 32/40 keep an
+        # identical mnemonic multiset, the remaining 8/40 (gemm_c128
+        # vl256/vl1024, svd_j_c128 vl256/vl1024, f32-svd vl128-1024)
+        # add ±1..13 scalar-only count deltas (mov/ldr/str/stp/ldp/
+        # ldur/stur/nop/add/lsl/madd/mul/b.*; one integer mul↔madd
+        # fusion flip) — ZERO SVE- or FP-family mnemonic count changed
+        # anywhere, so the numeric datapath is untouched; and the
+        # SVE2-only WHILEWR footprint (GCC's aliasing-checked
+        # copy-loop idiom — see the honesty note in the block header
+        # above) is per-library IDENTICAL under both marches (1549
+        # instances across 35/40 libraries), so the SVE2-gated entry
+        # point is unaffected).
+        foreach tgt : [['',   'armv8.2-a+sve', 'EigenSVE'],
+                       ['_sve2', 'armv8.2-a+sve2', 'EigenSVE2']]
+            foreach tier : ['128', '256', '512', '1024']
+                eigen_tier_args = [
+                    '-march=' + tgt[1],
+                    '-msve-vector-bits=' + tier,
+                    '-DEIGEN_ARM64_SVE_VL=' + tier,
+                    '-DEigen=' + tgt[2] + tier,
+                    '-DEIGEN_SVE_BODY_NS=' + pfx + tgt[0] + '_vl' + tier,
                 ]
-            endif
-            eigen_vl_a = static_library(
-                'tests_eigen_' + pfx + '_vl' + tier,
-                sources : body_src,
-                dependencies: [
-                    eigen3_dep,
-                    boost_dep,
-                ],
-                build_by_default: false,
-                include_directories: [
-                    tests_common_incdirs,
-                ],
-                c_args : [
-                    tests_common_c_args,
-                    eigen_tier_args,
-                ],
-                cpp_args : [
-                    tests_common_cpp_args,
-                    eigen_tier_args,
-                    '-DEIGEN_ARM64_USE_SVE',
-                    sve_bitpattern_exempt,
-                ],
-            )
-            sandstone_tests += [eigen_vl_a]
+                # issue #520: only the f32 SVD bodies exceed Eigen's 128 KiB
+                # stack sentinel at VL=1024 (see the table comment above);
+                # applies to both targets — the sve2 compilation
+                # instantiates the same Eigen kernels.
+                if tier == '1024' and stack_limit_1024 != 0
+                    eigen_tier_args += [
+                        '-DEIGEN_STACK_ALLOCATION_LIMIT=' + stack_limit_1024.to_string(),
+                    ]
+                endif
+                eigen_vl_a = static_library(
+                    'tests_eigen_' + pfx + tgt[0] + '_vl' + tier,
+                    sources : body_src,
+                    dependencies: [ eigen3_dep, boost_dep ],
+                    build_by_default: false,
+                    include_directories: [ tests_common_incdirs ],
+                    c_args : [ tests_common_c_args, eigen_tier_args ],
+                    cpp_args : [ tests_common_cpp_args, eigen_tier_args,
+                                 '-DEIGEN_ARM64_USE_SVE', sve_bitpattern_exempt ],
+                )
+                sandstone_tests += [eigen_vl_a]
+            endforeach
         endforeach
     endforeach
 
@@ -1444,6 +1780,32 @@ if host_machine.cpu_family() == 'aarch64'
     endif
 endif
 
+# adaptive_mem_sdc SVE/SVE2 引擎 TU (2026-11-16 研究仓逐字节迁移): 独立翻译
+# 单元用 +sve2 march 编译 (编译期无需 SVE 硬件——本机鲲鹏 920 编过、运行期
+# HWCAP 永不选中; SVE 机上由 adaptive_mem_sdc.cpp 的 getauxval 探测分发,
+# SVE/SVE2 共码, SVE2-only 轮换槽是 future extension, 当前零 SVE2 指令)。
+# 库名避撞既有 tests_sve (dispatch TU 库); sve_sanitize_exempt 对齐全部 SVE
+# 库纪律 (GCC 12.3 SVE intrinsics + 插桩 codegen ICE, 见文件头注释)。
+# 真实 VL 几何 (svcntd/cntb 步进) 与 tests_sve_vla 同为 VLA, 但保研究仓
+# +sve2 march 编译语义 (spec: 研究仓 docs/ADAPTIVE_MEM_SDC_DESIGN_20261113.md
+# §3), 故独立成库而非并入 sve_vla。
+if host_machine.cpu_family() == 'aarch64'
+    sve2_march = cpp.compiles(
+        '#include <arm_sve.h>\nint f(void) { return 0; }',
+        args: ['-march=armv9-a+sve2'],
+        name: 'armv9-a+sve2 compile probe',
+    ) ? ['-march=armv9-a+sve2'] : ['-march=armv8.2-a+sve2']
+
+    tests_sve_adaptive_a = static_library(
+        'tests_sve_adaptive',
+        sources: ['misc/adaptive_mem_sdc_sve.cpp'],
+        build_by_default: false,
+        include_directories: [tests_common_incdirs],
+        cpp_args: [tests_common_cpp_args, sve2_march, sve_sanitize_exempt],
+    )
+    sandstone_tests += [tests_sve_adaptive_a]
+endif
+
 # ARM64-native arithmetic tests that exercise third-party optimised libraries
 # (GMP / Arm Compute Library / compiler-rt). The subdir's own meson.build
 # defines gmp_dep/acl_dep/crt_builtins_lib via cc.find_library/declare_dependency
@@ -1458,14 +1820,15 @@ endif
 # behind `if host_machine.cpu_family() == 'aarch64'` so x86-64 is untouched.
 subdir('arm64')
 
-# sdc_fuzzing: the 100 core-179 SDC reproducer cases (BETA). The subdir's
-# meson.build + cases_index.csv are AUTO-GENERATED by
-# scripts/generate_sdc_fuzz_cases.py (do not edit by hand — regenerate).
-# Self-gated on aarch64 and on eigen3_dep, so x86-64 is untouched and a
-# missing Eigen simply drops the fleet.
-subdir('arm64/sdc_fuzzing')
-
+# sdc_fuzzing (the 100 core-179 SDC reproducer cases, BETA) was retired by
+# main 102891dd "dele" (2026-11-26): the whole tests/cpu/arm64/sdc_fuzzing/
+# tree went away. Its subdir() reference is removed here to match — a stale
+# reference breaks every meson reconfigure/fresh setup (nonexistent build
+# file). The generator scripts/generate_sdc_fuzz_cases.py stays untouched.
 # SVE ports of the 53 avx-named tests (fma/mesh/eigen/ipsec). Same
 # self-gating pattern as arm64/ above: the subdir's own meson.build wraps
 # everything in the aarch64 guard, so x86-64 is untouched.
 subdir('sve')
+# fmov/: LDP/STP 拷贝探针族 + adaptive_ldp_stp 引擎（346 套件
+# SIMDFPLoadStoreMemLoopCpy 谱系）。同上自门控模式，x86-64 untouched。
+subdir('fmov')

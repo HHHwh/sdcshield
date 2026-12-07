@@ -93,6 +93,36 @@ TEST(PageSizeTest, RoundUpToPageRoundsUpToNextPage)
     EXPECT_EQ(ROUND_UP_TO_PAGE(ps + 1), 2 * ps); // first byte of page 2
 }
 
+TEST(PageSizeTest, RoundUpToAlignsToAnyPowerOfTwo)
+{
+    // ROUND_UP_TO is the general power-of-two alignment macro ROUND_UP_TO_PAGE
+    // is built on; the framework also uses it with non-page alignments
+    // (alignof in sandstone.cpp, 256 in resource.cpp, 1024U in child_debug.cpp).
+    EXPECT_EQ(ROUND_UP_TO(0, 64), 0);            // zero stays zero
+    EXPECT_EQ(ROUND_UP_TO(1, 64), 64);           // sub-align rounds up
+    EXPECT_EQ(ROUND_UP_TO(64, 64), 64);          // aligned value unchanged
+    EXPECT_EQ(ROUND_UP_TO(65, 64), 128);         // first byte past the boundary
+    EXPECT_EQ(ROUND_UP_TO(255, 256), 256);
+    EXPECT_EQ(ROUND_UP_TO(1024, 1024), 1024);
+    EXPECT_EQ(ROUND_UP_TO(1025, 1024), 2048);
+    // size_t operands, as at the alignof() call site (sandstone.cpp)
+    EXPECT_EQ(ROUND_UP_TO(static_cast<size_t>(16385), static_cast<size_t>(4096)),
+              static_cast<size_t>(20480));
+}
+
+TEST(PageSizeTest, RoundUpToKeepsBitsAbove4GiB)
+{
+    // Regression: a 32-bit mask used to clear bits 32..63, so a log/mmap size
+    // >= 4 GiB was truncated to `size mod 2^32`.  logging.cpp then mmap()ed the
+    // truncated length while the buffer's logical size stayed large, and the
+    // memchr() in print_content_indented() read past the mapping (SIGSEGV).
+    const size_t four_gib = size_t{1} << 32;
+    const size_t ps = sandstone_page_size();
+    EXPECT_EQ(ROUND_UP_TO_PAGE(four_gib), four_gib);            // already aligned
+    EXPECT_EQ(ROUND_UP_TO_PAGE(four_gib + 1), four_gib + ps);   // keeps bit 32
+    EXPECT_EQ(ROUND_UP_TO(four_gib + 5, size_t{4096}), four_gib + 4096);
+}
+
 // ======================================================================
 // Weighted Test Picker Tests
 // ======================================================================
@@ -181,7 +211,7 @@ TEST(PageSize, InvalidPageSizesRejected) {
 }
 
 TEST(PageSize, FatalOnUnusablePageSize) {
-    EXPECT_DEATH(sandstone_page_size_fatal(-1), "unusable page size");
+    EXPECT_DEATH(sandstone_page_size_fatal(-1, "sysconf(_SC_PAGESIZE)"), "unusable page size");
 }
 
 TEST(PageSize, ConcurrentCallsAgree) {

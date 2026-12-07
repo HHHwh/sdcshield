@@ -51,6 +51,7 @@
 #include <chrono>
 #include <map>
 #include <string>
+#include <sysexits.h>
 #include <unistd.h>
 
 /* NUMA 探测/AR 与联合求解的 per-node 分支仅 ARM64-Linux(spec §5 rule 5)。
@@ -96,7 +97,9 @@ static inline uint64_t sdc_phys_mem_bytes(void)
 
 /* [可用内存预算] 四源取 min(spec §4.2 + issue #310): 物理×‰ /
  * MemAvailable×0.9 / cgroup 限额−已用 / strict overcommit 承诺余量。
- * 任一来源读失败(前三源返回 0, 承诺源返回 UINT64_MAX)即跳过该来源。
+ * 任一来源读失败或无限即跳过该来源(MemAvailable 源失败返 0、cgroup 源
+ * 与承诺源返 UINT64_MAX 作跳过哨兵); cgroup 限额已耗尽(lim≤usage)与
+ * 承诺已满是【真实 0】, 诚实参与 min 而非跳过(#465)。
  * 动机: 旧口径只读 _SC_PHYS_PAGES, 批处理/容器限额下超分——
  * "job oom" 实测前科(svd_cdouble_sve.cpp:114-120 注释); 承诺源补
  * overcommit_memory=2 内核上"物理可用 ≠ 可承诺"的盲区(#310)。 */
@@ -174,7 +177,14 @@ static inline void sdc_cgroup_self(char *v1base, size_t v1bsz, char *v1rel, size
 
 /* 单级可用量: v2 读 memory.max("max"=无限→该级不约束)/memory.current;
  * v1 读 memory.limit_in_bytes(≥物理内存=无限)/memory.usage_in_bytes。
- * 文件缺失/不可读/limit≤usage → 0(该级不约束)。 */
+ * 哨兵契约(issue #465, 与第四源 sdc_commit_headroom_bytes 同约定):
+ *   UINT64_MAX = 该级不约束/不可知(文件缺失/不可读/"max"/无限/usage
+ *                读失败)——跳过, 不放大也不缩小预算;
+ *   真实值(含 0) = 该级约束本进程, 0 = 限额已耗尽(limit≤usage)——
+ *                诚实参与 min, 把预算压到零。
+ * 旧口径把耗尽也折叠成 0=跳过: 消费侧 `cg > 0` 把耗尽的限额当无限,
+ * 预算退化为 min(物理×‰, MemAvail×0.9) 完全无视 cgroup("job oom"
+ * 前科场景), 随后大维度分配 bad_alloc → std::terminate/SIGABRT。 */
 static inline uint64_t sdc_cgroup_level_avail(const char *dir, bool v2)
 {
     /* 320: dir 最长 255(walk 的 256 缓冲) + 最长文件名 23, 防截断告警 */
@@ -184,43 +194,49 @@ static inline uint64_t sdc_cgroup_level_avail(const char *dir, bool v2)
     if (v2) {
         snprintf(path, sizeof path, "%s/memory.max", dir);
         f = fopen(path, "r");
-        if (!f) return 0;
+        if (!f) return UINT64_MAX;
         char buf[64];
         bool ok = fgets(buf, sizeof buf, f) != nullptr;
         fclose(f);
-        if (!ok || strncmp(buf, "max", 3) == 0) return 0;
-        lim = strtoull(buf, nullptr, 10);
+        if (!ok || strncmp(buf, "max", 3) == 0) return UINT64_MAX;
+        char *end;
+        lim = strtoull(buf, &end, 10);
+        /* 0=耗尽是强判决, 来源必须可信: 垃圾/空内容不得经 strtoull 的
+         * 0 返回伪造"耗尽"(v1 侧 fscanf("%lu")==1 已有同等校验)。 */
+        if (end == buf) return UINT64_MAX;
         snprintf(path, sizeof path, "%s/memory.current", dir);
         f = fopen(path, "r");
     } else {
         snprintf(path, sizeof path, "%s/memory.limit_in_bytes", dir);
         f = fopen(path, "r");
-        if (!f) return 0;
+        if (!f) return UINT64_MAX;
         bool ok = fscanf(f, "%lu", &lim) == 1;
         fclose(f);
-        if (!ok || lim >= sdc_phys_mem_bytes()) return 0;   /* 无限 */
+        if (!ok || lim >= sdc_phys_mem_bytes()) return UINT64_MAX;  /* 无限 */
         snprintf(path, sizeof path, "%s/memory.usage_in_bytes", dir);
         f = fopen(path, "r");
     }
-    if (!f) return 0;
-    bool ok2 = fscanf(f, "%lu", &cur) == 1 && lim > cur;
+    if (!f) return UINT64_MAX;
+    bool ok2 = fscanf(f, "%lu", &cur) == 1;
     fclose(f);
-    return ok2 ? lim - cur : 0;
+    if (!ok2) return UINT64_MAX;      /* usage 不可读: 不可知 ≠ 耗尽 */
+    return lim > cur ? lim - cur : 0; /* 耗尽 = 真实 0, 参与 min (#465) */
 }
 
 /* 自叶子(dir=base+rel)向根(base)逐级取 avail 的最小值——祖先与子孙
  * 的限制都约束本进程, 各级 usage 含下级, limit−usage 是该级对本进程
- * 的可用上界, 取 min 即保守合成。 */
+ * 的可用上界, 取 min 即保守合成。同 level_avail 哨兵契约(#465):
+ * UINT64_MAX = 全程未见任何约束; 耗尽级 0 恰是 min 的胜者, 逐级传播。 */
 static inline uint64_t sdc_cgroup_walk(const char *base, const char *rel, bool v2)
 {
     char dir[256];
     if (snprintf(dir, sizeof dir, "%s%s", base, rel) >= (int)sizeof dir)
-        return 0;
+        return UINT64_MAX;    /* 路径超长: 不可知 ≠ 耗尽 (#465) */
     size_t blen = strlen(base);
-    uint64_t best = 0;
+    uint64_t best = UINT64_MAX;   /* min 恒等元 = "未见任何约束" */
     for (;;) {
         uint64_t av = sdc_cgroup_level_avail(dir, v2);
-        if (av > 0 && (best == 0 || av < best))
+        if (av < best)
             best = av;
         char *slash = strrchr(dir, '/');
         if (!slash || (size_t)(slash - dir) + 1 <= blen)
@@ -232,17 +248,21 @@ static inline uint64_t sdc_cgroup_walk(const char *base, const char *rel, bool v
 
 static inline uint64_t sdc_cgroup_limit_bytes(void)
 {
-    /* v2: memory.max - memory.current ("max" = 无限 → 0)
+    /* v2: memory.max - memory.current ("max" = 无限 → 不约束)
      * v1: memory/memory.limit_in_bytes - memory.usage_in_bytes
-     *      (limit >= 物理内存视为无限 → 0)。本机(openEuler)实测为 v1、
-     *      且位于嵌套 /system.slice/sshd.service(根无限制≠本进程无限)。 */
+     *      (limit >= 物理内存视为无限 → 不约束)。本机(openEuler)实测为 v1、
+     *      且位于嵌套 /system.slice/sshd.service(根无限制≠本进程无限)。
+     * 哨兵(#465): UINT64_MAX = 两侧都读不到约束(未挂载/无限/读失败);
+     * 真实值(含 0 = 耗尽) = 约束生效。UINT64_MAX 是 min 恒等元, 旧
+     * "0=未挂载"特判溶解——memory 控制器只在一侧挂载时另一侧 walk 返回
+     * UINT64_MAX, 直接取 min 即活侧的值。(v2 memory.max 写成 ≥2^64−cur
+     * 的荒谬大数值会与哨兵别名——其语义本就是"实际无限", 别名到跳过
+     * 无害, 与 #384 R8 的哨兵别名记录同型。) */
     char v1base[64], v1rel[192], v2base[48], v2rel[192];
     sdc_cgroup_self(v1base, sizeof v1base, v1rel, sizeof v1rel,
                     v2base, sizeof v2base, v2rel, sizeof v2rel);
     uint64_t a1 = sdc_cgroup_walk(v1base, v1rel, false);
     uint64_t a2 = sdc_cgroup_walk(v2base, v2rel, true);
-    if (a1 == 0 || a2 == 0)
-        return a1 > 0 ? a1 : a2;      /* memory 控制器只在一侧挂载 */
     return a1 < a2 ? a1 : a2;
 }
 
@@ -300,7 +320,24 @@ static inline uint64_t sdc_budget_bytes(int permille)
     uint64_t ma = sdc_memavailable_bytes();
     if (ma > 0 && ma * 9 / 10 < b) b = ma * 9 / 10;
     uint64_t cg = sdc_cgroup_limit_bytes();
-    if (cg > 0 && cg < b) b = cg;
+    /* #465: UINT64_MAX = 不约束(未挂载/无限/读失败)→ 跳过; 真实值(含
+     * 0 = 限额耗尽)参与 min——下游契约早已按此口径写就(mesh_upi 系
+     * "budget==0(限额/承诺耗尽)→ init 诚实 SKIP"; 第四源同约定)。 */
+    if (cg != UINT64_MAX && cg < b) {
+        b = cg;
+        if (cg == 0) {
+            static bool logged = false;   /* 每 TU 一次(static inline 是内部
+                                          * 链接, static local 随 TU 各一份;
+                                          * 每 slice child 是独立进程, 实测
+                                          * 每 child 一条, 与下方承诺源同式) */
+            if (!logged) {
+                logged = true;
+                log_warning("[cgroup 预算] cgroup 内存限额已耗尽 "
+                            "(limit ≤ usage): 预算压至 0 — 自适应规模将"
+                            "退守用例规模下限");
+            }
+        }
+    }
     /* #310 第四源: strict overcommit 下的承诺余量(非 =2 时为
      * UINT64_MAX, 本块无操作)。成为最小来源时打一次诊断——该部署形态
      * 的用户直接看到预算被 CommitLimit 钳制, 而非对着 ENOMEM/降档猜测。 */
@@ -443,8 +480,10 @@ static inline int sdc_load_config_file(const char *path, char *errmsg, size_t er
  * knob 值缓存: 框架约定 test option 只能在 test_init()(主线程,
  * thread_num == -1)查询——在 worker 线程(test_run)调用
  * get_testspecific_knob_value_int() 会触发 logging_mark_knob_used 的
- * abort(debug 构建)。故 init 查询时把最终生效值缓存, run 里只读缓存。
- * fork 模式下子进程写时复制继承主进程已填充的缓存。
+ * abort(该检查自 #417 起对所有构建类型生效, 不再受 NDEBUG 门控)。
+ * 故 init 查询时把最终生效值缓存, run 里只读缓存; worker 侧 cache miss
+ * 同样 fail loudly(见 sdc_knob_int_clamped)。fork 模式下子进程写时
+ * 复制继承主进程已填充的缓存。
  */
 static inline std::string sdc_knob_cache_key(const struct test *test, const char *key)
 {
@@ -472,11 +511,21 @@ static inline int64_t sdc_knob_int_clamped(struct test *test, const char *key,
     const std::string cache_key = sdc_knob_cache_key(test, key);
 
     /* worker 线程(test_run): 不查 knob, 直接读 init 预热过的缓存。
-     * 未命中说明该测试在 init 里没有查询过此 knob(测试 bug)——回退 def
-     * 走自适应, 与 init 侧的 def 路径语义一致, 避免 debug 构建 abort。 */
+     * 未命中说明该测试在 init 里没有查询过此 knob(测试 bug)。旧行为是
+     * 静默返回 def——release 与 debug 下同样发生, 会让
+     * `-O <test>.<knob>=N` 被无声无视(#417 缺口 3)。现在 fail loudly:
+     * log_error + abort, 与 logging_mark_knob_used 的 worker 线程检查
+     * 同口径。 */
     if (thread_num != -1) {
         auto it = sdc_knob_cache().find(cache_key);
-        return it != sdc_knob_cache().end() ? it->second : def;
+        if (it != sdc_knob_cache().end())
+            return it->second;
+        log_error("%s: worker 线程读取 knob \"%s\" 但 init 未预热缓存——"
+                  "测试 bug: 请在 test_init 里无条件调用本 helper(或读取同 "
+                  "knob 的 sdc_knob_int_clamped)预填缓存, 否则 -O 显式配置"
+                  "会被无视",
+                  test ? test->id : "(global)", key);
+        abort();
     }
 
     /* 主线程(test_init): 正常查询 + clamp + 缓存 */
@@ -509,7 +558,9 @@ static inline int64_t sdc_knob_int_clamped(struct test *test, const char *key,
 }
 
 /* 环境变量兜底: SDC_<TESTID>_<KNOB> —— 配置文件未提供时的轻量通道。
- * 返回值: 找到并解析成功返回 1 且 *out 填充; 否则返回 0。
+ * 返回值: 找到且解析成功(可表示, 无 ERANGE 溢出)返回 1 且 *out 填充;
+ * 否则返回 0(含形态非法/溢出饱和——饱和值不是用户真实输入, 不得当
+ * "解析成功"送进 clamp 通道, issue #490)。
  * (位于联合求解段之前——T11 的 knob 早退块补查 env 通道要用。) */
 static inline int sdc_env_knob_int(const char *test_id, const char *key,
                                    int64_t *out)
@@ -534,6 +585,20 @@ static inline int sdc_env_knob_int(const char *test_id, const char *key,
     long long parsed = strtoll(v, &end, 0);
     if (end == v || (end && *end != '\0'))
         return 0;
+    /* ERANGE: strtoll 饱和到 LLONG_MAX/LLONG_MIN, parsed 不是用户输入。
+     * 若放行, 越界告警打出的会是饱和值而非用户真实输入(实测 23 位输入
+     * 打出 9223372036854775807), 且与 -O 通道的溢出行为不可比(该通道
+     * strtoull 饱和回绕成 -1 反向 clamp, 上游事故不在本处修)——按契约
+     * "解析成功才返回 1"拒绝, 告警真实值后回退未配置路径(默认/自适应),
+     * 与 -O 整数选项的 ERANGE 口径同构(也查 errno==ERANGE、越界错误打
+     * 原始入参串, sandstone_opts.cpp ParseIntArgument); 位置在形态检查
+     * 之后, 溢出且带尾随垃圾的输入保持原有静默拒绝不变。 */
+    if (errno == ERANGE) {
+        log_warning("[压力映射] %s.%s: 环境变量值 '%s' 超出 long long 可表示"
+                    "范围 (strtoll 溢出饱和), 按未配置处理 — 回退默认/自适应通道",
+                    test_id, key, v);
+        return 0;
+    }
     if (out)
         *out = (int64_t)parsed;
     return 1;
@@ -749,7 +814,8 @@ static inline int sdc_auto_square_dim(int bytes_per_elem,
  * 调用(跨 arch 存量链, 含 x86-64 #else 分支)经 7 参转发重载——等价于
  * 旧缺省 {nullptr, 1.0}, 签名与行为不变(rule 5, issue #351——转发
  * 重载的 1.0 即 f84966bc 之前的历史噪声底语义, 不得随 ARM 侧 M3 口径
- * 联动); 需要 M3 固定开销口径的调用方(联合求解, ARM-only)显式传
+ * 联动); 需要 M3 固定开销口径的调用方(联合求解两分支——ARM 分支与
+ * x86 fallback(#482))显式传
  * sdc_m3_probe_floor_ms(100.0)。fit 保持自 f84966bc 引入起(至本
  * PR 参数化前)的第 8 参位次、probe_floor_ms 殿后: 字面量 0/NULL 作第 8
  * 实参(『显式不要 fit』的旧写法)经 std::nullptr_t 重载绑 fit 而非经
@@ -821,7 +887,8 @@ static inline int sdc_calibrated_dim(int lo, int hi, long max_single_ms,
      *   - sdc_m3_probe_floor_ms(100.0, spec §4.3 M3): 固定开销(构造/
      *     预处理)在计时中占比 <10%, 幂律系数不被抬高(实测 sve 模型
      *     t(N)=243.4·(N/4400)³+1 的 +1 项在 N=300 档占 93%, 系数虚高
-     *     ~14×, 立方根收缩 2.4×)——仅由联合求解(ARM-only)显式传入,
+     *     ~14×, 立方根收缩 2.4×)——仅由联合求解(ARM 分支与 x86
+     *     fallback(#482))显式传入,
      *     与其 fit 差分扣 b 配套。 */
     int p1 = lo;
     double t1 = probe(p1);
@@ -1055,8 +1122,16 @@ enum sdc_rss_family {
 /* 族 → 实测 c(KB/n²/线程)。Phase A 2026-10-27, (child@T4−child@T1)/3
  * 差分增量口径——与 svd_cdouble_sve.cpp:92-95 的"单进程 9.7-10× 输入
  * 体积"(含基线, ~155B/n²)口径不同, 差异 ~35% 属口径差非矛盾: 联合
- * 求解的增量模型取差分口径。c 是算法内在属性(矩阵驻留数×元素大小),
- * 跨机可移植; Eigen 版本升级需重标定本表。 */
+ * 求解的增量模型取差分口径。
+ * c 的可移植性(issue #511 勘误, 2026-11-08): 主体(≈矩阵驻留数×元素
+ * 大小, 如 GEMM_F64 4 矩阵×8B=0.03125)是算法内在、一阶跨机近似; 但
+ * 差分口径只测 n² 斜率项, 漏计非 n² 缩放驻留(Eigen packing buffer、
+ * 联合求解探针高水位、分配器 slack)——VmHWM 实测隐含 c 同机即偏高:
+ * GEMM_F64 重标定前 +8.8%(T6), 重标定后 61G 单节点机 +1.3%(max_arm)、
+ * 128C/30G 四节点机 +3.4~4.1%(NEON dynamic_square, 2026-11-08 实测),
+ * 残差随机器/用例漂移, 不构成"逐机精确"。表值是初始锚: 精度由 T7
+ * VmHWM 反馈闭环同机收敛(向上修正无死区, spec §4.4), 跨机首跑的
+ * ±5% 级残差同样由反馈吸收。Eigen 版本升级需重标定本表。 */
 static const double s_rss_ratio_table[SDC_RSS_INVALID] = {
     0.0669,   /* SDC_RSS_BDCSVD_F32  */
     0.1352,   /* SDC_RSS_BDCSVD_F64  */
@@ -1113,29 +1188,52 @@ inline std::map<std::string, struct sdc_joint_ctx> &sdc_joint_cache()
     return cache;
 }
 
-/* T10 降档路径的口径同步(PR#302 检视 #25): init 期 bad_alloc/分配失败
- * 降档到 kInitRetryLo 重试成功后, 联合求解登记的 sdc_joint_ctx.n 仍是
- * 求解值——run_one_test_inner 尾部的反馈写入点按 ctx.n 折算 eff_ratio
- * = VmHWM/(n²·elem·threads), 实际工作集只有 retry 值会使 eff 被低估
- * (n/retry)² 倍, 反馈通道被污染、c 被压向 0.7× 静态锚下限, 后续
- * fracture 的 n 向 OOM 方向膨胀。降档处调用本函数把登记口径同步为
- * 实际值; 显式 knob/未迁移用例无登记条目时为 no-op。init 双重失败
- * (EXIT_SKIP)不需要: run_one_test_inner 对 init SKIP 提前返回, 到不了
- * 反馈写入点。已知残差(如实记录): worker 期 bad_alloc 的线程级 SKIP
- * 仍按求解 n 记账(VmHWM 是不完整分配的峰值)——低估方向受读侧 0.7×
- * 锚下限钳制(n 至多膨胀 1/√0.7≈1.2×), 且生产构建 malloc 插桩拦截空
- * 分配(仅 ASAN 可达), 不单独设通道。 */
-static inline void sdc_joint_cache_note_dim(struct test *test, int actual_n)
+/* issue #747: 联合口径查询回调 —— 配置层把它注册给框架(sdc_numa.h 的
+ * sdc_register_joint_ctx_lookup, 登记处调用), 框架反馈写入点经回调取
+ * 口径, 调度 TU 不再 include 本头。impl 可用 static inline(每 TU 一份
+ * 副本无害: 各副本查的都是同一份外部链接 map, 框架经指针调用不内联);
+ * x86 编译存在但无人注册、无人经指针调用(框架写入点在 arm64 门控内),
+ * 与 inline map 同为「编译存在、无行为」现状。 */
+static inline bool sdc_joint_ctx_lookup_impl(const char *test_id, int *n,
+                                             int *threads, int *elem_bytes)
+{
+    auto it = sdc_joint_cache().find(test_id);
+    if (it == sdc_joint_cache().end())
+        return false;
+    *n = it->second.n;
+    *threads = it->second.threads;
+    *elem_bytes = it->second.elem_bytes;
+    return true;
+}
+
+/* T10 降档路径的反馈口径失效(issue #545; 取代 PR#302 检视 #25 的
+ * 『同步分母』修复): init 期 bad_alloc 降档到 kInitRetryLo 重试成功后,
+ * run_one_test_inner 尾部的反馈写入点按 ctx.n 折算 eff_ratio
+ * = VmHWM/(n²·elem·threads)。分子 VmHWM 是本 child 进程的峰值, 包含
+ * 降档前部分成功的 O(n²) 分配(d->lhs 已建成、d->rhs 才抛 bad_alloc);
+ * 只把分母 ctx.n 改成 retry 值会把 eff 高估 (n_solved/retry)² 倍
+ * (n=3500/retry=16 约 48000×)。读侧向上修正无死区, 一次瞬时 OOM 会被
+ * 直接采纳为 c, 后续 fracture 的 n 被压向 lo、压力静默塌缩(EMA α=0.5
+ * 下还要 ~18 个 fracture 才衰减回 ±15% 死区)。
+ * 分子无法按 retry 口径折算: issue #385 的基线扣除只减去 fork 起点
+ * (父进程 RSS), 降档前那次部分成功的 O(n²) 分配发生在基线**之后**,
+ * 仍留在分子里; 4×锚上钳只把污染上限压到 4×(不锁死), 不能恢复真实
+ * 工作集。因此降档 child 诚实的选择是不发布样本: 注销本 child 的联合
+ * 求解登记, sdc_feedback_write 见无条目即不写。下一 fracture 重新求解,
+ * 不受本次瞬态事件污染。显式 knob/
+ * 未迁移用例无登记条目时为 no-op。init 双重失败(EXIT_SKIP)不需要:
+ * run_one_test_inner 对 init SKIP 提前返回, 到不了反馈写入点。已知
+ * 残差不变(如实记录): worker 期 bad_alloc 的线程级 SKIP 仍按求解 n
+ * 记账(VmHWM 是不完整分配的峰值)——低估方向受读侧 0.7× 锚下限钳制
+ * (n 至多膨胀 1/√0.7≈1.2×), 且生产构建 malloc 插桩拦截空分配(仅
+ * ASAN 可达), 不单独设通道。 */
+static inline void sdc_joint_cache_drop(struct test *test)
 {
     if (!test || !test->id)
         return;
     auto it = sdc_joint_cache().find(test->id);
-    if (it == sdc_joint_cache().end())
-        return;
-    if (actual_n > 0)
-        it->second.n = actual_n;
-    else
-        sdc_joint_cache().erase(it);   /* 0 = 口径无效 → 本 child 不写反馈 */
+    if (it != sdc_joint_cache().end())
+        sdc_joint_cache().erase(it);
 }
 
 /* framework/sandstone_run.cpp 提供(arm64+linux 编译): 遍历全部 slice 的
@@ -1152,8 +1250,9 @@ struct sdc_joint_args {
     double shared_bytes_per_slice;  /* init 共享矩阵, 0 无 */
     int mem_fraction_permille;
     enum sdc_mem_family ar_fam;
-    long run_budget_ms;             /* 全核单迭代(2解×AR)预算 ms, 调用方传
-                                       200000(spec: 300s 宽限×0.67≈200s);
+    long run_budget_ms;             /* 全核单迭代(2解×AR)预算 ms(AR:
+                                       workers==1 取 1, 见下方闸门; issue #563),
+                                       调用方传 200000(spec: 300s 宽限×0.67≈200s);
                                        0=不限时间 */
 };
 
@@ -1165,27 +1264,106 @@ struct sdc_joint_args {
  * sdc_knob_int_clamped(def=0) 一致: 0 = 未显式配置(-O/配置文件通道)。
  * env 兜底通道不经过本函数(sdc_env_knob_int_clamped 不写 cache), 由
  * sdc_joint_dim_slice 的 knob 早退块自行补查。
+ *
+ * issue #692: cache 键(test->id+"."+key)不含边界——命中值是按首次查询
+ * 调用点的边界 clamp 的结果, 不保证在本次调用的 [lo, hi] 内; 边界不同
+ * 的二次查询会静默拿到按旧边界 clamp 的越界值。故命中后按本次边界重
+ * clamp(0 = 未显式配置哨兵, 原样透传, 不参与 clamp), 越界时有声告警
+ * ——调用方边界分歧是缺陷信号, 不静默截断; 重 clamp 结果不回写 cache
+ * (缓存的是首次查询口径, 回写会让另一边界口径的读者失真)。现状核实
+ * (2026-11-17): 全部调用方预热边界与 ja.lo/hi 一致, 且显式值都在调用
+ * 方 init 短路——命中路径今天只返回 0, 本重 clamp 是对未来调用方形态
+ * 的防御, 既有行为逐位不变。
  */
 static inline int64_t sdc_joint_knob_value(struct test *test, const char *key,
                                            int64_t lo, int64_t hi)
 {
     auto it = sdc_knob_cache().find(sdc_knob_cache_key(test, key));
-    if (it != sdc_knob_cache().end())
-        return it->second;
+    if (it != sdc_knob_cache().end()) {
+        int64_t v = it->second;
+        if (v != 0 && (v < lo || v > hi)) {
+            int64_t clamped = v < lo ? lo : hi;
+            log_warning("%s: %s=%ld 越界 (有效 %ld..%ld; cache 键不含边界, "
+                        "与首次查询调用点的边界分歧, issue #692), "
+                        "已重 clamp 为 %ld",
+                        test ? test->id : "(global)", key, (long)v,
+                        (long)lo, (long)hi, (long)clamped);
+            return clamped;
+        }
+        return v;
+    }
     return sdc_knob_int_clamped(test, key, 0, lo, hi);
 }
+
+#if defined(__aarch64__) && defined(__linux__)
+/* issue #385: 反馈向上采纳的上钳倍数(相对静态锚 c_anchor)。
+ *
+ * 背景: 写侧基线扣除(sandstone_run.cpp sdc_feedback_write)已消掉 fork RSS
+ * 这个最大污染源, 但读侧「向上无上钳」仍是一条开放通道——任何残余异常
+ * 样本(seqlock 混合态、探针高水位主导的小 n 记账、未来新增的污染源)都
+ * 会被全额采纳并进入 EMA, 而向下修正受 15% 死区 + 0.7×锚下限保护, 膨胀
+ * 值只能靠后续样本半衰, 期间 n 被压向 lo(与 09c9c4fc「堵反馈通道污染」
+ * 的意图直接矛盾)。
+ *
+ * 阈值选择依据(为何是 4×):
+ *   - 正常路径实测相对静态表的偏差 ≤ ~10.5%(T6/T9 GEMM_F64 重标定: 表
+ *     0.0290→0.0315 KB, 实测隐含 +10.5%); 4× = 400% 留出 ~38× 余量, 正常
+ *     大 n×多线程路径永不触发(基线占比 <1%, 探针占比 <1%)。
+ *   - 扣除基线后分子残余的合法成分是联合求解探针高水位: n_mem 受限路径
+ *     里探针 ≪ 正式工作集; 只有 n_run 受限的小 n 路径可能让探针占比升到
+ *     静态锚的 ~2-3×, 4× 仍不误伤。
+ *   - 上钳要挡的污染量级: #385 复算的 n=16×1 线程基线污染 = 32422 B vs
+ *     GEMM_F64 锚 32.256 B ≈ 1000×; 4× 把单样本放大从 1000× 压到 ≤4×,
+ *     配合 EMA α=0.5(4 个正常样本后残余 4×/16=0.25×)与 15% 死区, 不再
+ *     永久锁死 c。
+ *   - 锚 = 表值时它本身就是「矩阵数×elem」的内存模型上限附近; 反馈要求
+ *     超过 4 倍驻留矩阵只能说明模型或样本之一错了, 应当有声地拒绝而非
+ *     静默采纳(见下方 clamped 告警)。 */
+static constexpr double sdc_feedback_up_cap_factor = 4.0;
+
+struct sdc_feedback_decision {
+    double c;          /* 采纳后的 c; 未采纳时 = 入参 c_bytes */
+    double cand_raw;   /* 死区/0.7×锚下限处理后的候选(上钳前) */
+    bool adopted;
+    bool upward;
+    bool clamped;
+};
+
+/* 反馈采纳决策(纯函数, 便于机制级验证): 与 #385 之前的差异仅在
+ * 「向上采纳前先钳到 up_cap」; 死区/下限/采纳判据逐字保留。 */
+static inline struct sdc_feedback_decision
+sdc_feedback_decide_c(double c_bytes, double c_fb, double anchor)
+{
+    struct sdc_feedback_decision d = { c_bytes, 0.0, false, false, false };
+    double cand = std::max(c_fb, 0.7 * anchor);
+    d.cand_raw = cand;
+    double up_cap = sdc_feedback_up_cap_factor * anchor;
+    if (up_cap > 0.0 && cand > up_cap) {
+        cand = up_cap;
+        d.clamped = true;
+    }
+    d.upward = cand >= c_bytes;
+    bool outside_deadzone = cand < 0.85 * c_bytes;
+    d.adopted = d.upward || outside_deadzone;
+    if (d.adopted)
+        d.c = cand;
+    return d;
+}
+#endif /* __aarch64__ && __linux__ */
 
 /*
  * 联合求解 n_opt = min(n_mem, n_run, hi), lo 兜底:
  *   n_mem = sqrt((node_budget − node_slices·shared) / (node_threads · c))
  *   n_run = (run_budget_ms / (AR(ar_fam) × 2 × fit.a_ms))^(1/fit.p)
  * 时间侧: run_budget_ms 即全核单迭代预算(×2 = init 填充+一次求解,
- * ×AR = 全核争抢慢化(族×拓扑, spec M2); 调用方传 200000 = 300s 硬宽限
- * ×0.67(spec M1), 本函数不再二次折算——200s 已是折算后的值); fit 来自
- * sdc_calibrated_dim 的两点差分(已扣固定开销, M3), 无效时跳过 n_run。
+ * ×AR = 全核争抢慢化(族×拓扑, spec M2); AR 在 workers==1 时取 1——单
+ * worker 自争抢为 1, 表值是全核口径, issue #563); 调用方传 200000 = 300s
+ * 硬宽限 ×0.67(spec M1), 本函数不再二次折算——200s 已是折算后的值);
+ * fit 来自 sdc_calibrated_dim 的两点差分(已扣固定开销, M3), 无效时跳过
+ * n_run。
  * 内存侧 c 优先级链(T7 起): VmHWM 反馈 median(跨 fracture 的 Main 槽
- * EMA, 详见 sdc_feedback_eff_median; 向上无钳、向下 15% 死区 + 0.7×静态
- * 锚下限) → RSS_RATIO_TABLE(族) → 调用方传统三元组
+ * EMA, 详见 sdc_feedback_eff_median; 向上无死区但 4×静态锚上钳、向下
+ * 15% 死区 + 0.7×静态锚下限) → RSS_RATIO_TABLE(族) → 调用方传统三元组
  * (bytes_per_elem×matrices_per_thread×rss_ratio)。
  * knob 三层 fallback(T11 起): arm64 分支持有 knob 早退——显式 -O/env 值
  * 在此早退并打预期内存档位警告(见函数内 T11 块); 调用方迁移后
@@ -1194,15 +1372,51 @@ static inline int64_t sdc_joint_knob_value(struct test *test, const char *key,
  * (m3, 与 sdc_auto_square_dim 同捷径; 但位于 knob 早退之后——显式值
  * 优先, 与迁移前调用方短路语义一致)。
  * solve_once 可为 NULL(不校时间, 只算 n_mem); run_budget_ms=0 同理。
- * x86-64(rule 5: byte-identical): 仅 n_mem 全局口径(等价旧行为),
- * 见函数内 #else 分支。
+ * x86-64(#482): 全局四源预算 + sdc_calibrated_dim 时间校准(AR=1),
+ * 无 per-node/AR/反馈——见函数内 #else 分支; 现行 x86 调用点均 guard
+ * 挡在旧链上, 该分支是未来跨 arch 迁移的安全落点(行为边界详见 #else
+ * 注释)。
  */
 static inline int sdc_joint_dim_slice(struct test *test, const char *knob,
                                       const struct sdc_joint_args *a,
                                       int solve_once(int))
 {
-    if (!a)
-        return 0;
+    /* issue #607: NULL args 与 lo<1 都是调用方编程错误, 不得返回静默
+     * 哨兵 0——调用方模式 `d->n = sdc_joint_dim_slice(...)` 直通赋值无
+     * 校验, 而 0 是不可用维度: 0×0 矩阵 + 0 字节 memcmp + 0 次迭代即
+     * 空转 PASS(实测本机 glibc aligned_alloc(64,0) 返回非 NULL), 即
+     * CLAUDE.md rule 6 定性为 bug 的 no-op-pass 形态。a 非 NULL 且
+     * lo ≥ 1 时全部出口恒 ≥ lo(退化区间/quick/尾部钳底, ARM 另有 knob
+     * clamp 早退)——0 的来源仅 NULL 分支与 lo<1 非法调用两类, 由下方
+     * 两守卫分别 fail-loud 封堵; NULL 情形取不到安全出口值(退化区间
+     * hi<=lo 尚可 return a->lo, a 缺失则 lo 不可得)。处置逐项裁定:
+     * 非 assert(b_ndebug=if-release 下 release 定义 NDEBUG, 防线被
+     * 编译掉); 非 abort(调用点均在 forked child 的 test_init, SIGABRT
+     * 被 parent 分类 "crash" 与真实测试崩溃混淆; _exit(EX_SOFTWARE)=70
+     * → OperatingSystemError 才是编程错误的准确分类, issue #396
+     * thread_stack_setup_failed 同型); fprintf(stderr) 而非 log_warning
+     * (no_output 日志模式下编译为 (void)0, 致命消息须直达终端)。
+     * lo<1 属防御性封堵: 现全部调用方硬编码 lo≥16, 非现行 bug, 无独立
+     * 死亡单测——本机 GCC 12 -O3 实测, 与 NULL 用例共存时 ipa-cp 按公共
+     * 常量(test/knob/solve_once)合并克隆、a 留运行期参数, 主体存活越
+     * #420 单测链接边界(见单测文件头注); 机制级验证走本 issue harness。
+     * NULL 用例死亡单测锁定: unit-tests/sdc_stress_config_tests.cpp
+     * SdcJointDimSlice(__OPTIMIZE__ 门)。 */
+    if (!a) {
+        fprintf(stderr, "%s: sdc_joint_dim_slice(\"%s\"): NULL sdc_joint_args"
+                        " — 调用方编程错误, 拒绝返回静默哨兵 0 (issue #607)\n",
+                (test && test->id) ? test->id : "(global)",
+                knob ? knob : "?");
+        _exit(EX_SOFTWARE);
+    }
+    if (a->lo < 1) {
+        fprintf(stderr, "%s: sdc_joint_dim_slice(\"%s\"): 非法 lo=%d(<1, "
+                        "0 维 = 空转 PASS) — 调用方编程错误, 拒绝返回静默"
+                        "哨兵 0 (issue #607)\n",
+                (test && test->id) ? test->id : "(global)",
+                knob ? knob : "?", a->lo);
+        _exit(EX_SOFTWARE);
+    }
     /* permille/c 提前到 knob/quick 早退之前(T11): knob 早退的预期内存
      * 警告需要 c; 纯计算无副作用, 相对退化区间/quick 检查的顺序提升
      * 零行为差(两条早退路径原本就不读这两个值)。 */
@@ -1284,9 +1498,11 @@ static inline int sdc_joint_dim_slice(struct test *test, const char *knob,
      * 写入点在 run_one_test_inner 尾部), ×elem 还原字节口径; 写/读用同一
      * a->bytes_per_elem, 记账口径相消(调用方 elem 前后不一致也不失真)。
      * 采纳规则:
-     *   - 向上修正(c_fb ≥ 模型): 无死区无上钳 —— 表系统性偏小时靠它收敛
-     *     (T6 实测 GEMM_F64 表偏小 ~8%, progress 裁定"反馈无上钳可收敛"),
-     *     压 n 是安全方向;
+     *   - 向上修正(c_fb ≥ 模型): 无死区(表系统性偏小时靠它收敛——T6 实测
+     *     GEMM_F64 表偏小 ~8%; 压 n 是安全方向), 但自 issue #385 起有
+     *     4×静态锚上钳: 单次异常样本不能把 c 永久锁在污染值上(阈值依据见
+     *     sdc_feedback_up_cap_factor 注释)。上钳生效时单独告警, 原始候选
+     *     一并打印, 不静默截断;
      *   - 向下修正: 需越出 15% 死区才采用(反馈噪声/m1 选择偏差——超时
      *     child 到不了写入点, 样本偏乐观——都朝压小 c 的方向, 小幅下压
      *     一律不信), 且下限 = 静态锚 × 0.7(锚 = 表值, 无表用三元组),
@@ -1296,17 +1512,24 @@ static inline int sdc_joint_dim_slice(struct test *test, const char *knob,
         if (eff_med > 0.0 && a->bytes_per_elem > 0) {
             double c_fb = eff_med * (double)a->bytes_per_elem;
             double anchor = c_table > 0.0 ? c_table : c_bytes;  /* 静态锚 */
-            double cand = std::max(c_fb, 0.7 * anchor);
-            bool upward = cand >= c_bytes;
-            bool outside_deadzone = cand < 0.85 * c_bytes;
-            if (upward || outside_deadzone) {
+            struct sdc_feedback_decision d =
+                    sdc_feedback_decide_c(c_bytes, c_fb, anchor);
+            if (d.clamped) {
+                log_warning("[联合求解] %s.%s: 反馈样本 c_fb=%.1f 超静态锚 %.1f "
+                            "的 %.0f× → 上钳至 %.1f B/n²/线程 (原始候选 %.1f; "
+                            "issue #385)",
+                            test ? test->id : "(global)", knob ? knob : "?",
+                            c_fb, anchor, sdc_feedback_up_cap_factor, d.c,
+                            d.cand_raw);
+            }
+            if (d.adopted) {
                 log_warning("[联合求解] %s.%s: VmHWM 反馈生效 c=%.1f→%.1f B/n²/线程 "
                             "(eff=%.3f, %s, 下限 %.1f)",
                             test ? test->id : "(global)", knob ? knob : "?",
-                            c_bytes, cand, eff_med,
-                            upward ? "向上修正, 无上钳" : "越出15%死区",
+                            c_bytes, d.c, eff_med,
+                            d.upward ? "向上修正, 4×锚上钳" : "越出15%死区",
                             0.7 * anchor);
-                c_bytes = cand;
+                c_bytes = d.c;
             } else {
                 log_warning("[联合求解] %s.%s: VmHWM 反馈 c=%.1f 落入 ±15%% 死区, "
                             "维持静态值 %.1f",
@@ -1331,18 +1554,39 @@ static inline int sdc_joint_dim_slice(struct test *test, const char *knob,
     if (node_cpus < 1)
         node_cpus = 1;                     /* T2 保证 ≥1, 双保险 */
     /* node_threads 用 worker 口径(spec §4.3 "该节点全部 worker 数"):
-     * -n/--cpuset 下 worker 与 CPU 数不等时, 按 全机worker/全机CPU 折算
-     * (全核时恰等)——worker 少于 CPU 时不折算则 -n 1 把节点预算按 127
-     * 线程分摊, mdim 欠压 ~11×(旧全局模型 total_thread_count 补偿的同
-     * 型问题); worker 多于 CPU(超额订阅)时不折算则 node_cpus 停在物理
-     * CPU 数, 节点聚合 RSS = (workers/cpus)×预算, 击穿 OOM 不变量
-     * (issue #423; x86 fallback 与旧全局模型均按真实 worker 数分摊,
-     * 双向正确, 此处与它们对齐)。当前 -n 在解析层 Saturate 到亲和集
-     * CPU 数(sandstone_opts.cpp), 合法 CLI 无法超订——本分支是防御
-     * 性封堵(模型不变量在超订输入域的完整性), 非当前可达的行为。 */
+     * 折算域 = 框架选中设备集(issue #515)——启动亲和(taskset)与
+     * --cpuset/--deviceset 过滤后的 shmem->device_info[], 即 worker 真实
+     * 分布域; 旧「全机在线 CPU 均匀分布」假设在非均匀 --cpuset 下把
+     * node_cpus 虚折(本机 192CPU/8节点: 24 worker 全落 node0 时
+     * 24×24/192=3, 节点足迹超分 8×, 非保守方向)。全核时选中集 ==
+     * 全机集, 折算输入恒等(零变化); 跨节点均匀受限集下两模型同值
+     * (均匀假设仅对非均匀集失真); 选中集不可读(-1)退回全机口径
+     * (修复前行为)。
+     * worker ≠ 域内 CPU 数时仍按 workers/域 折算(全核时恰等)——
+     * worker 少于 CPU 时不折算则 -n 1 把节点预算按全机线程分摊,
+     * mdim 欠压 √(全机/1) 量级(127 CPU 机实测 ~11×; 旧全局模型
+     * total_thread_count 补偿的同型问题); worker 多于 CPU(超额订阅)
+     * 时不折算则 node_cpus 停在物理 CPU 数, 节点聚合 RSS =
+     * (workers/cpus)×预算, 击穿 OOM 不变量(issue #423; x86 fallback
+     * 与旧全局模型均按真实 worker 数分摊, 双向正确, 此处与它们对齐)。
+     * 当前 -n 在解析层 Saturate 到亲和集 CPU 数(sandstone_opts.cpp),
+     * 合法 CLI 无法超订——超订分支是防御性封堵(模型不变量在超订
+     * 输入域的完整性), 非当前可达的行为。 */
+    int workers = sdc_total_threads();
     {
-        int workers = sdc_total_threads();
         int cpus_all = sdc_numa_probe()->total_cpus;
+        int sel_total = 0;
+        int sel_node = sdc_numa_effective_threads_selected(cpu, &sel_total);
+        if (sel_node > 0 && sel_total > 0) {
+            if (sel_node != node_cpus || sel_total != cpus_all)
+                log_warning("[联合求解] %s.%s: 折算域改选中设备集 "
+                            "node_cpus %d→%d, 域 %d→%d (issue #515)",
+                            test ? test->id : "(global)",
+                            knob ? knob : "?",
+                            node_cpus, sel_node, cpus_all, sel_total);
+            node_cpus = sel_node;
+            cpus_all = sel_total;
+        }
         if (workers > 0 && cpus_all > 0 && workers != cpus_all)
             node_cpus = node_cpus * workers / cpus_all;   /* 向下取整 */
         if (node_cpus < 1)
@@ -1358,7 +1602,21 @@ static inline int sdc_joint_dim_slice(struct test *test, const char *knob,
     int n_mem = (c_bytes > 0.0 && avail > 0.0)
             ? (int)std::sqrt(avail / ((double)node_threads * c_bytes)) : 0;
 
-    double ar = sdc_ar_factor(a->ar_fam, sdc_numa_probe());
+    /* issue #563/#509: AR 表值是全核争抢口径——workers==1 时单 worker 自
+     * 争抢为 1(物理定义), 取 1 而非表值; 不折算则 -n 1 档(CLAUDE.md 标准
+     * 回归档) n_run 被虚缩 AR^(1/fit.p)(mem 族单节点表值 25, p≈3 →
+     * ~2.9×), 确定性单线程档激发面积静默回退。与 preinit 显式档同构
+     * (svd_cdouble_sve f23e2fd9 / gemm 检视意见 4439402781 的
+     * workers > 1 闸门), 亦是 svd_cdouble_sve.cpp 头注对联合求解记载的
+     * 契约(PR#384 引入, "workers == 1 takes ar = 1")——此处实现对齐。
+     * 中间档
+     * (1 < workers < 全核)维持表值不插值: 无标定数据, 与 minimum_duration
+     * 侧二值闸门裁定(意见 4439402800/4440012653)同向(时间预算侧保守);
+     * 全核(workers == 全机 CPU)表达式不变, 行为零变化。per_solve 同用本
+     * ar(模型自洽): fit_only 下 per_solve 只影响被联合层弃用的返回值,
+     * 探针档位由 probe_floor_ms 决定——拟合值与探针成本不随本闸门变化。 */
+    double ar = workers > 1
+            ? sdc_ar_factor(a->ar_fam, sdc_numa_probe()) : 1.0;
     int n_run = 0;
     bool probe_failed = false;     /* issue #420: 任一抬升/mid 档探针自报失败 */
     if (solve_once && a->run_budget_ms > 0 && n_mem > a->lo) {
@@ -1428,36 +1686,108 @@ static inline int sdc_joint_dim_slice(struct test *test, const char *knob,
                 n_mem, n_run, ar, c_bytes, n, (double)node_budget / 1073741824.0);
     /* 口径登记(T7): run_one_test_inner 尾部的反馈写入点据此折算
      * eff_ratio = VmHWM/(n²·elem·threads)。threads 用本 slice 的
-     * thread_count()(child_run 已改写为 slice 口径)。 */
+     * thread_count()(child_run 已改写为 slice 口径)。同步把查询回调
+     * 注册给框架(issue #747, 幂等: 重复登记重注册同一 map 的查询路径),
+     * 框架写入点经回调取数, 不再直接查本账本。 */
     if (test && test->id) {
         struct sdc_joint_ctx ctx = { n, slice_thr, a->bytes_per_elem, c_bytes };
         sdc_joint_cache()[test->id] = ctx;
+        sdc_register_joint_ctx_lookup(sdc_joint_ctx_lookup_impl);
     }
     return n;
 #else
-    /* x86-64 fallback(rule 5: 行为不变): 仅 n_mem 全局口径——物理×‰ 按
-     * 全机线程×c 分摊(等价 sdc_auto_square_dim 的内存模型, 含 slice
-     * 数×shared), 无 per-node/AR/时间外推; solve_once/run_budget_ms
-     * 在 x86 被忽略, 时间校准维持调用方既有的 sdc_calibrated_dim 链。 */
-    (void)solve_once;
+    /* x86-64 fallback(#482): 四源全局预算 + 时间校准——能力面与 ARM
+     * 分支同构, 减去 per-node/AR/VmHWM 反馈(x86 无 sdc_numa.h 基础设施):
+     *   - 内存: sdc_budget_bytes(四源取 min) 按全机线程×c 分摊 + slices×
+     *     shared。旧口径仅物理×‰——批处理/容器限额下超分("job oom"
+     *     实测前科, svd_cdouble_sve.cpp 注释; #310 的四源函数本就
+     *     arch-independent, 读不到的源自动跳过, 退化回物理×‰)。
+     *   - 时间: solve_once 非空且 run_budget_ms>0 时经 sdc_calibrated_dim
+     *     幂律拟合求 n_run(AR=1: x86 无 AR 表, 与调用方旧链同为单线程
+     *     探针口径; run_budget_ms 语义与 ARM 一致 = 全核单迭代(2 解)
+     *     预算)。旧 fallback `(void)solve_once` 静默丢弃时间校准——
+     *     跨 arch 调用方拆 guard 迁移时会失去单解时间上限,
+     *     eigen_sparse 注释自述的『自适应档满核 600s SIGQUIT』故障类
+     *     随之复活(#482 的 armed trap), 本补丁解除之。探针自报失败的
+     *     probe_failed→lo 退守(issue #420)与 fit_only 验证档跳过
+     *     (issue #487)同 ARM 分支口径——安全机制本体, 不随 fallback
+     *     缺省。
+     * 行为边界(如实): 当前 x86 无调用方经此分支(调用点均 aarch64
+     *     guard, 见各调用方 #else 注释), 本补丁不改变任何现行 x86
+     *     行为; 改变的是未来迁移者得到的契约。rule 5 依归: Intel 原代码
+     *     零触碰, 调用方 #else 旧链原样保留。 */
     int total = sdc_total_threads();
     if (total < 1)
         total = 1;
     int cur = thread_count();
     int slices = (cur > 0 && total > cur) ? (total + cur - 1) / cur : 1;
-    double budget = (double)sdc_phys_mem_bytes() * (double)permille / 1000.0;
+    double budget = (double)sdc_budget_bytes(permille);
     double avail = budget - a->shared_bytes_per_slice * (double)slices;
     int n_mem = (c_bytes > 0.0 && avail > 0.0)
             ? (int)std::sqrt(avail / ((double)total * c_bytes)) : 0;
+    int n_run = 0;
+    bool probe_failed = false;     /* issue #420: 任一抬升/mid 档探针自报失败 */
+    if (solve_once && a->run_budget_ms > 0 && n_mem > a->lo) {
+        /* 与 ARM 分支同构: 只取 fit(两点差分已扣固定开销 b), 返回值
+         * 弃用(其内向外推是未扣 b 的保守口径); k_floor=3.0 与 ARM 分支
+         * 同值(现役/规划消费方复杂度下限, sdc_joint_args 不带此参的
+         * 签名契约); 探针上限 = knob hi(同 ARM: 差分基线拉得越开,
+         * 固定开销扣除对计时噪声越稳)。AR=1 → per_solve=run_budget/2。
+         * probe_floor_ms=sdc_m3_probe_floor_ms 与 fit_only=true 亦同
+         * ARM 显式实参: 前者是 fit 差分扣 b 的配套 M3 口径(省略第 9 参
+         * 的 8 参形态无匹配重载——PR #503 合入版即此形态, x86 构建全
+         * 断, 本修复补齐); 后者跳过只为被弃用返回值服务的验证档/收缩
+         * 轮(issue #487, ARM 同款实测浪费), 跳过不改变拟合值。 */
+        long per_solve = (long)((double)a->run_budget_ms / 2.0);
+        if (per_solve < 1)
+            per_solve = 1;
+        /* issue #420: 包装探针记录自报失败——fit_only 下联合层弃用
+         * 返回值, 模板内早退只落到 fit={0,0}(n_run=0), n 仍会落
+         * n_mem; probe_failed→lo 退守是该路径的安全机制本体(与模板
+         * 内哨兵互补, 缺一复活半个 P0-2 路径, 同 ARM 分支)。 */
+        auto solve_probe = [&](int n) -> int {
+            int rc = solve_once(n);
+            if (rc != 0)
+                probe_failed = true;
+            return rc;
+        };
+        struct sdc_fit fit;
+        sdc_calibrated_dim(a->lo, a->hi, per_solve,
+                           test ? test->id : "(global)", knob, 3.0,
+                           solve_probe, &fit, sdc_m3_probe_floor_ms,
+                           /*fit_only=*/true);
+        if (fit.a_ms > 0.0 && fit.p > 1.0 && std::isfinite(fit.a_ms)) {
+            double nr = std::pow((double)a->run_budget_ms
+                                 / (2.0 * fit.a_ms), 1.0 / fit.p);
+            if (nr >= 2147483647.0)
+                n_run = 2147483647;        /* 防溢出截断 */
+            else if (nr > 0.0)
+                n_run = (int)nr;
+        }
+    }
     int n = n_mem;
-    if (a->hi < n)
-        n = a->hi;
-    if (n < a->lo)
+    if (probe_failed) {
+        /* issue #420: 时间模型不可信 → 退守 lo; n_mem 不可交还(同 ARM
+         * 分支——瞬态内存压力下按 n_mem 选出的全核单次迭代可达分钟级、
+         * TERM 打不断, P0-2 复发路径)。fit_only 下验证档不存在, 失败
+         * 检测覆盖抬升/mid 两档。 */
+        log_warning("[联合求解] %s.%s: 校准探针自报失败 → 退守 lo=%d "
+                    "(时间模型不可信, n_mem=%d 弃用; issue #420)",
+                    test ? test->id : "(global)", knob ? knob : "?",
+                    a->lo, n_mem);
         n = a->lo;
-    log_warning("[联合求解] %s.%s: n_mem=%d → %d (全局口径 %.1fGiB; rule 5: "
-                "x86 原路径, 无 per-node/AR/时间外推)",
-                test ? test->id : "(global)", knob ? knob : "?", n_mem, n,
-                budget / 1073741824.0);
+    } else {
+        if (n_run > 0 && n_run < n)
+            n = n_run;
+        if (a->hi < n)
+            n = a->hi;
+        if (n < a->lo)
+            n = a->lo;
+    }
+    log_warning("[联合求解] %s.%s: n_mem=%d n_run=%d → %d (全局四源口径 %.1fGiB; "
+                "x86: 无 per-node/AR/反馈)",
+                test ? test->id : "(global)", knob ? knob : "?",
+                n_mem, n_run, n, budget / 1073741824.0);
     return n;
 #endif
 }

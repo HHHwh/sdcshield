@@ -55,8 +55,10 @@ static int gemm_solve_once(int n)
  * 尺寸只在 test_init 求解一次并缓存进 eigen_test_data.dim——worker
  * 读缓存, 不再重算(T9: 联合求解的探针与口径登记不能在 worker 上下文
  * 重入, 旧链的 run 期重跑自适应路径已删除)。
+ * is_explicit 出参(issue #488): 显式通道(knob/env)来源时置 true,
+ * 供 sdc_gemm_init_shared 的 bad_alloc 分流(显式值不可降档)。
  */
-static int gemm_mdim(struct test *test)
+static int gemm_mdim(struct test *test, bool *is_explicit)
 {
     int64_t v = sdc_knob_int_clamped(test, "mdim", 0, 16, 4096);
     if (v == 0) {
@@ -64,8 +66,10 @@ static int gemm_mdim(struct test *test)
         if (sdc_env_knob_int("eigen_gemm_double_dynamic_square", "mdim", &envv))
             v = (envv < 16) ? 16 : (envv > 4096 ? 4096 : envv);
     }
-    if (v > 0)
+    if (v > 0) {
+        *is_explicit = true;    /* knob(-O/配置文件)/env 显式通道 */
         return (int)v;
+    }
 #if defined(__aarch64__) && defined(__linux__)
     /* 联合求解(T9, 同 T6 gemm_double_max_arm / T8 SVD 族模式): 一次
      * sdc_joint_dim_slice 同时约束内存(per-NUMA-node 四源预算 vs RSS
@@ -74,15 +78,23 @@ static int gemm_mdim(struct test *test)
      *     fam 命中 RSS 表后忽略;
      *   - shared_bytes_per_slice=0: init 持有 3 个共享矩阵 lhs/rhs/
      *     prod(3×8×n², n=4096 天花板时 403MB)——单 slice 相对节点预算 <1%
-     *     (聚合全节点约 3%, 在反馈收敛半径内), 一阶忽略(T4 同款近似);
+     *     (聚合全节点约 3%), n_mem 预算口径一阶忽略(T4 同款近似); 该项
+     *     不随 slice 线程数缩放, 在 VmHWM 反馈 eff 口径里曾被整摊进
+     *     per-thread 项(-n 1 部署 eff +74%), 现由 issue #766 框架侧统一
+     *     扣除(反馈分子基线推进到 init 后), 调用方无需登记;
      *   - run_budget_ms=200000 保持契约值(GEMM 族, T6 同款无补偿)。
-     *     已知边界(T6 审查实测): compute 族 AR 表值(单节点 5.0)低估
-     *     天花板足迹的 GEMM——N=3364 全核单乘实测 ~55-60s vs 静默模型
-     *     ~4.0s, 有效 AR≈15(3× 表值); 本宿主类内存侧先绑定
-     *     (n_mem < n_run)故该边界不暴露, 时间侧绑定的主机会把 200s
-     *     迭代实际跑成 ~600s——AR 表足迹感知重标定的已知输入。
-     * x86-64(rule 5): #else 保留旧链原样——joint 的 x86 分支按契约
-     * 忽略 solve_once/run_budget_ms(时间校准是调用方链的职责)。 */
+     *     旧已知边界(T6 审查实测)已由 #506 AR 表重标定收口(3c022449,
+     *     2026-11-08; issue #689 审计复核): 旧表 compute 族单节点 5.0
+     *     低估天花板足迹的 GEMM——N=3364 全核单乘实测 ~55-60s vs 静默
+     *     模型 ~4.0s, 有效 AR≈15(3× 旧表值), 时间侧绑定的主机会把 200s
+     *     迭代实际跑成 ~600s(超 300s 硬宽限 SIGQUIT); 表行1 comp 现为
+     *     该实测上界 15.0(sdc_numa.cpp 表注: 中足迹 4.4/256-bit 档
+     *     11.2/天花板 ~15, 取上界), 时侧 binding 主机单迭代回到
+     *     ~200s ≤ 300s 宽限。本宿主类内存侧先绑定(n_mem < n_run),
+     *     该路径本机不暴露。
+     * x86-64(rule 5): #else 保留旧链原样——joint 的 x86 分支已补齐
+     * 时间校准与四源预算(#482), 但迁移仍会把内存三元组换成 ARM 实测
+     * 的 RSS 表/四源全局预算, sizing 数值变化, rule 5 保持旧链。 */
     struct sdc_joint_args ja = {
         .lo = 16, .hi = 4096,
         .fam = SDC_RSS_GEMM_F64,    /* 0.0315 KB/n²/线程, T9 重标定后 */

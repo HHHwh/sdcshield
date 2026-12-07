@@ -26,7 +26,11 @@
 #include <stdlib.h>
 
 /* align to a power of 2 */
-#define ROUND_UP_TO(value, n)       (((value) + (n) - 1) & (~((n) - 1)))
+/* The mask must be computed in the width of `value`: `n` may be a 32-bit
+ * `unsigned` (sandstone_page_size()), and a 32-bit `~((n) - 1)` zero-extends
+ * when ANDed with a 64-bit value, clearing bits 32..63 and truncating any
+ * size >= 4 GiB to `size mod 2^32`.  Cast `n` to size_t so the mask is 64-bit. */
+#define ROUND_UP_TO(value, n)       (((value) + (n) - 1) & (~((size_t)(n) - 1)))
 
 /*
  * Page size used for mmap/mprotect alignment.  MUST match the system's actual
@@ -34,7 +38,10 @@
  * may make adjacent data read-only (causing SIGSEGV on kernels with >4 KB
  * pages, e.g. ARM64 16 KB / 64 KB configurations).  Resolve once via
  * sysconf(_SC_PAGESIZE) (getpagesize() through the sysdeps/windows shim on
- * Windows) and cache it.
+ * Windows) and cache it.  The cache is an atomic lazy-init: per-CPU worker
+ * threads race on the first call (issues #446/#589), so loads/stores go
+ * through __atomic_ builtins on BOTH branches and neither caches an
+ * unvalidated value.
  */
 static inline bool sandstone_is_valid_page_size(long page_size)
 {
@@ -45,10 +52,10 @@ static inline bool sandstone_is_valid_page_size(long page_size)
  * bigger pages, see the comment above) and logging may not be initialized
  * yet, so write the diagnosis to stderr directly and abort — like
  * malloc.cpp's null_pointer_consumption().  Fail loudly, never cache garbage. */
-static __attribute__((unused, noinline, noreturn)) void sandstone_page_size_fatal(long page_size)
+static __attribute__((unused, noinline, noreturn)) void sandstone_page_size_fatal(long page_size, const char *source)
 {
-    fprintf(stderr, "internal error: unusable page size from sysconf(_SC_PAGESIZE): 0x%lx\n",
-            (unsigned long)page_size);
+    fprintf(stderr, "internal error: unusable page size from %s: 0x%lx\n",
+            source, (unsigned long)page_size);
     abort();
 }
 
@@ -58,22 +65,22 @@ extern "C++"
 #endif
 static inline unsigned sandstone_page_size(void)
 {
-#ifdef _WIN32
-    static int cached = 0;
-    if (!cached)
-        cached = getpagesize();     /* sysdeps/windows/unistd.h shim */
-    return (unsigned)cached;
-#else
     static long cached = 0;
     long page_size = __atomic_load_n(&cached, __ATOMIC_ACQUIRE);
     if (__builtin_expect(!page_size, false)) {
+        const char *source;
+#ifdef _WIN32
+        source = "getpagesize()";             /* sysdeps/windows/unistd.h shim */
+        page_size = getpagesize();
+#else
+        source = "sysconf(_SC_PAGESIZE)";
         page_size = sysconf(_SC_PAGESIZE);
+#endif
         if (__builtin_expect(!sandstone_is_valid_page_size(page_size), false))
-            sandstone_page_size_fatal(page_size);
+            sandstone_page_size_fatal(page_size, source);
         __atomic_store_n(&cached, page_size, __ATOMIC_RELEASE);
     }
     return (unsigned)page_size;
-#endif
 }
 #ifdef __cplusplus
 }
