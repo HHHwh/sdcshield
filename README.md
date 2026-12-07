@@ -343,6 +343,8 @@ bash scripts/run/sdc_machine_scan.sh                         # 无 root 降级�
 
 ## 测试用例与检测能力
 
+ARM64 的 `vmcore_repro` 五项用例覆盖混合位宽 qspinlock、模拟调度队列及真实 Linux 内核调用。使用 `--full-log` 可查看锁交棒次数、实体父链遍历深度和实际跨 NUMA 迁移次数。内核压力用例为 BETA。运行参数、错误签名和验证条件见[检测审查与修复记录](docs/reports/2026-12-04-vmcore-repro-audit.md)。
+
 ### ARM64 spec 策略与默认用例集（2026-10-27 起）
 
 sdcshield 启动时探测一次芯片规格（`arm64_spec_get()`：SVE/SVE2/SME/SME2 扩展位 + **架构最大** VL/SVL 档位——向内核请求天花板并读回实际授予值；"当前 VL" ≠ "最大 VL"，sysctl 可能压低默认值）。默认测试集在**选择期**按每个用例声明的 `arm64_requires` 与 `arm64_min_vl_bits`（`framework/sandstone.h`）过滤，只保留芯片能执行的用例——默认用例数 **host-dependent**（SVE1 主机当前 565 PROD；无 SVE 鲲鹏 920 当前 458 PROD——各主机 `--quality=0`/`--quality=-1` 口径与全部带日期实测、merge 审计链见[用例计数台账](docs/evidence/test-count-ledger.md)）。
@@ -351,6 +353,15 @@ sdcshield 启动时探测一次芯片规格（`arm64_spec_get()`：SVE/SVE2/SME/
 - **控制线程**在 `test_init` 前 pin 到芯片最大档（aux 线程与 worker 继承，init golden 与 run lane 档位一致）；每个 SVE/SVE2 worker 重新 pin 并校验读回——pin 被拒 = SKIP，读回不符 = FAIL。
 - `SDCSHIELD_ARM64_SPEC_MAX_VL=<bits>` 压低假定的最大档（只降不升，未实现档回退内核授予值）。
 - 用例规格声明覆盖由 `scripts/check-arm64-requires.py` 保证诚实。
+- **全用例能力矩阵**（868 例逐例：测试域 / 单轮执行时间（轮次）本机实测 / SDC 检测能力 / 复现情况四分类，2026-11-26 生成——脚本机判 + 本机全量计时 + 19 组并行源码深读，覆盖率机械校验 868/868）：[`docs/SDC_TEST_CAPABILITY_MATRIX_CN.md`](docs/SDC_TEST_CAPABILITY_MATRIX_CN.md)。
+
+### neon_920 — NEON 类输入测试运行清单（176 id，2026-11-26）
+
+`tests/cpu/neon_920/`＝NEON 类输入测试的**运行清单包**（源码全在 `tests/cpu/` 原位，本目录不持源码副本）：按包内 `neon-input-inventory.md` 盘点清单（九文件夹判据扫描，剔除在途未完成的 L2_cache 整族后 172 件）整理 176 个测试 id。**2026-11-26 自 feat/migrate-opendcdiag-tests 分支回迁**：分支快照 172 件镜像中 155 件 main 原位已有（不重复移植），缺失的 17 件（fmov L2 对照组 4 + memory-access ma 基件 4 + fmov_train droop/L2L3 对 3 + 写侧快检测器 strfwd/waw2str/dstr4 3 + fp64_dup2/3 2 + barrier v2 1）逐字节回迁原位并接 meson 注册（前置修复 main `dele`(102891dd) 残留的 sdc_fuzzing subdir 死引用一件）。`test_ids.txt` 对照 main `--quality=-1 --list-tests` 注册表 **176/176 在册零缺失**；17 件新测试全部单线程+全核 `exit: pass`，本机（SVE1-256）PROD 计数 728→744。全部 NEON/标量数据面、零 `ARM64_REQUIRES` 门控——无 SVE 鲲鹏 920 主机全量可执行。运行：完整仓构建后 `--test-list-file tests/cpu/neon_920/test_ids.txt` 整包连跑或 `-e <id>` 单跑；性质、回迁明细与差异披露详见 `tests/cpu/neon_920/README.md`。**不接入构建**：无 meson.build、零 meson 引用（同测试 id 重复注册会破坏构建，禁止把本目录加进任何 meson.build）。
+
+### L2_cache — L2 驻留扩展族（19 族 × 128k/256k/512k 三档，57 件 63 id，2026-11-27）
+
+`tests/cpu/L2_cache/`＝L1D 域判别格战役母本（`misc/neon_rot_ldr_at_top_rowmajor*`）的 **L2 驻留扩展族**，2026-11-27 自 feat/migrate-opendcdiag-tests 分支逐字节回迁（main 全缺失，cmp 机验 57/57 一致）。19 族 × 三档：写侧快检测器 L2 版 ×3（strfwd/waw2str/dstr4，恒等直通底盘）、读侧 179 配方计算底盘 ×8（rowmajor 本体/fp64_dump/dump/dualcmp/fp64_dup2/fp64_dup3/str3_checkall/scalar64）、GPS 标签底盘 ×2（gps/k3res；标签重设计为 32 位偏移档族自有格式）、k 系跨距/图案/纯读轴 ×6（k4gap/k4bgap/k5far/k5inter_rand/k7pattern（一文件三测试=k7p_zero/one/hiham）/k2pureload）。几何：块长=档位（128/256/512KB 输入块）、WIN=2×块、每 sweep 随机 64B 对齐共享偏移滑窗 + 0x5A 污染被检区、检查收窄窗口切片；金身=标量全窗复算（issue #373）或族特化（src-窗口 memcmp/NEON 同源复算已知边界如实继承）。**0102 验证协议**（头注 TARGET-MACHINE PROTOCOL）：病核 179 须先 offline——k2pureload/k7p_hiham 全核含 179 时曾两次整机复位（骤死→死寂→平台复位三重实证），179 offline 后 6/6 pass；健康机器照常全核、测试可能很有效。本机（SVE1-256）实测：63 id 整批 `--test-list-file` exit: pass，PROD 计数 744→**807**（+63）。运行：`-e <id>` 单跑或按 id 清单整批；str3_checkall 512k 档 6 缓冲 ×1MB/核全核约 2 分钟，重足迹族请放宽容器超时。
 
 ### SVE 用例全 VL 验证矩阵（2026-10-30 收口）
 
@@ -358,7 +369,7 @@ sdcshield 启动时探测一次芯片规格（`arm64_spec_get()`：SVE/SVE2/SME/
 
 | 检测域 | 代表用例 | 检测能力 |
 |---|---|---|
-| 内存 / 拷贝 | `memcpy_l{1d,2,3}_cache_size`、`memcpy_rewr`、`mem_disambiguation`、`mmu_stress_arm`、`random_access_sweep` | 各级缓存带宽、store-to-load 转发、跨行一致性与内存序、TLB 扰动、大 mmap 随机偏移/块长扫掠（NEON RMW 字节精确校验，knob: mode/valmode/size_mb） |
+| 内存 / 拷贝 | `memcpy_l{1d,2,3}_cache_size`、`memcpy_l2_cache_size_neon_fp64`、`memcpy_rewr`、`mem_disambiguation`、`mmu_stress_arm`、`random_access_sweep` | 各级缓存带宽、store-to-load 转发、跨行一致性与内存序、TLB 扰动、大 mmap 随机偏移/块长扫掠（NEON RMW 字节精确校验，knob: mode/valmode/size_mb）；FP64 NEON 数据通路 L2 拷贝+FMA 字节精确变体（标量 libm fma golden + IEEE-754 特殊值类别检查） |
 | 缓存 / 互联 | `cachebounce`、`mesh_upi_*`（46，含 18 个 SVE 变体） | cache line 弹跳、CLFLUSH 压力、MESH/UPI 多核读写协同 |
 | 锁 / 原子 | `lock*`、`lockless_cmpxchg*`、`atomic_simd_*`、`spinlock_*`（31） | 锁指令、无锁 cmpxchg、128/256/512 位原子、自旋锁各类竞争（ARM64 atomic） |
 | 向量 / SIMD | `swizzle`、`insert_extract`、`kreg1`–`kreg9`、`gather*` | NEON 排列/插入抽取、掩码寄存器（x86 k-reg 仿真）、gather/scatter |
@@ -388,8 +399,8 @@ sdcshield 启动时探测一次芯片规格（`arm64_spec_get()`：SVE/SVE2/SME/
 |---|---|---|---|
 | -1 | SKIP | `quality >= -1` | 8 |
 | 0 | BETA | `quality >= 0` | 110 |
-| 2 | PROD（默认）| `quality >= 2` | 569 |
-| | **合计** | | **687** |
+| 2 | PROD（默认）| `quality >= 2` | 571 |
+| | **合计** | | **689** |
 
 > 上表为 ARM64 gcc 构建的源码全量口径（2026-11-03 merge 复核，口径为构建出的 sdcshield 二进制 `tests` section 实例机械计数）。运行时实际数量随芯片 spec 过滤，各主机带日期实测、merge 审计与推算口径说明以实测为准——完整链见[用例计数台账](docs/evidence/test-count-ledger.md)，SVE2 配套的 WHILEWR 诚实边界与 gem5 功能验证链见[SVE2 配套审计](docs/evidence/sve2-companion-objdump-audit.md)。
 
