@@ -417,6 +417,38 @@ if host_machine.cpu_family() == 'aarch64'
     if cpp.has_argument('-mbranch-protection=none')
         sme_args += ['-mbranch-protection=none']
     endif
+
+    # Mutated 0105 ARMv8.2+/v8.3+ TaiShan v110 LSU/NEON/long-window/xcluster kernels
+    v82_mut_march = '-march=armv8.2-a+fp16+dotprod+fp16fml+crypto'
+    if not cpp.has_argument(v82_mut_march)
+        v82_mut_march = '-march=armv8.2-a+fp16+crypto'
+    endif
+    arm64_v82_mut_lib = static_library(
+        'tests_arm64_v82_mut',
+        files(
+            'lsu_stlf_mut_xdomain_4k.cpp',
+            'neon_v82_isa_mut_32reg.cpp',
+            'fsu_long_window_mut.cpp',
+            'lsu_neon_xcluster_mut.cpp',
+            'lsu_l1d_snoop_lse_mut.cpp',
+            'neon_subnormal_ftz_mut.cpp',
+        ),
+        build_by_default: false,
+        include_directories: [
+            framework_incdir,
+        ],
+        dependencies: [
+            boost_dep,
+        ],
+        cpp_args: [
+            debug_c_flags,
+            default_cpp_warn,
+            default_cpp_flags,
+            march_generic_flags,
+            v82_mut_march,
+        ],
+    )
+
     if cpp.has_argument(sme_march)
         arm64_sme_lib = static_library(
             'tests_arm64_sme',
@@ -455,6 +487,7 @@ if host_machine.cpu_family() == 'aarch64'
             arm64_tests_lib,
             arm64_sve_lib,
             arm64_sme_lib,
+            arm64_v82_mut_lib,
         ]
     else
         message('Compiler lacks SME support (' + sme_march + ') - '
@@ -462,6 +495,7 @@ if host_machine.cpu_family() == 'aarch64'
         sandstone_tests += [
             arm64_tests_lib,
             arm64_sve_lib,
+            arm64_v82_mut_lib,
         ]
     endif
 endif

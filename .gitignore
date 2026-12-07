@@ -49,3 +49,10 @@ __pycache__/
 # git 历史可取回）
 /run-logs/
 docs/superpowers/
+docs/runs
+*.log
+fleet
+.trae
+findings.md
+progress.md
+task_plan.md

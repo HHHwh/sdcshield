@@ -110,6 +110,19 @@ TEST(PageSizeTest, RoundUpToAlignsToAnyPowerOfTwo)
               static_cast<size_t>(20480));
 }
 
+TEST(PageSizeTest, RoundUpToKeepsBitsAbove4GiB)
+{
+    // Regression: a 32-bit mask used to clear bits 32..63, so a log/mmap size
+    // >= 4 GiB was truncated to `size mod 2^32`.  logging.cpp then mmap()ed the
+    // truncated length while the buffer's logical size stayed large, and the
+    // memchr() in print_content_indented() read past the mapping (SIGSEGV).
+    const size_t four_gib = size_t{1} << 32;
+    const size_t ps = sandstone_page_size();
+    EXPECT_EQ(ROUND_UP_TO_PAGE(four_gib), four_gib);            // already aligned
+    EXPECT_EQ(ROUND_UP_TO_PAGE(four_gib + 1), four_gib + ps);   // keeps bit 32
+    EXPECT_EQ(ROUND_UP_TO(four_gib + 5, size_t{4096}), four_gib + 4096);
+}
+
 // ======================================================================
 // Weighted Test Picker Tests
 // ======================================================================

@@ -27,12 +27,14 @@
  *   WRITE       mesh_upi_avx2_write_only_int.cpp / _neon_fp64
  *               (4MB per-thread buffer, write-fill + golden sum,
  *                delayed full re-read)
- *   COPY        memcpy_l3_cache_size.cpp / _neon / _neon_fp64
+ *   COPY        memcpy_l3_cache_size.cpp / _neon
  *               (1.5xL3 window, random L3-scale blocks, 0x5A poison,
- *                full memcmp)
- *   RMW         llcstress.cpp / llcstress_neon.cpp / _neon_fp64
- *               (64MB shared window, band-interleaved per-thread
- *                slots, immediate read-back + delayed sweep)
+ *                full memcmp; the redundant _neon_fp64 copy twin was
+ *                retired 2026-12-03)
+ *   RMW         llcstress.cpp / llcstress_ddr_256m_neon.cpp /
+ *               llcstress_ddr_512m_neon_fp64.cpp
+ *               (64MB/256MB/512MB shared windows, band-interleaved
+ *                per-thread slots, immediate read-back + delayed sweep)
  *   FETCH       l3_execute.cpp / _neon / _neon_fp64
  *               (dc civac + ic ivau refetch of a noinline ALU kernel,
  *                init-style golden snapshot, bit compare)
@@ -72,6 +74,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <arm_neon.h>
 #endif
 
@@ -206,8 +209,8 @@ static inline float64x2_t al3_ldr_q_f64(const double *addr) {
     __asm__ volatile ("ldr %q0, [%1]" : "=w"(v) : "r"(addr) : "memory");
     return v;
 }
-/* RMW vector slot access — BOTH directions asm (llcstress_neon: an
- * intrinsic vst1q->vld1q pair on the same address gets store-transformed
+/* RMW vector slot access — BOTH directions asm (llcstress_ddr_256m_neon:
+ * an intrinsic vst1q->vld1q pair on the same address gets store-transformed
  * + load-forwarded by GCC; asm cannot be) */
 static inline uint32x4_t al3_ld_vec(const uint32_t *a) {
     uint32x4_t v;
@@ -1087,7 +1090,13 @@ static size_t al3_l3_size(void)
     return 8 * 1024 * 1024;
 }
 
-/* Map (or create) the named shm; creator publishes the anchor */
+/* Map (or create) the named shm; creator publishes the anchor.
+ * Latecomers fstat-gate on size BEFORE mmap and stay pure observers of
+ * the object (only the creator sizes it): mmap of a 0-byte tmpfs file
+ * succeeds with a bare VMA and the first ready-spin touch then raises
+ * SIGBUS/BUS_ADRERR while the creator is between shm_open and ftruncate,
+ * or after a creator died there — same 2026-11-24 root cause as
+ * adaptive_mem_sdc's shm_setup (board fail + V1/V3 repro). */
 static struct AL3Shm *al3_shm_setup(void)
 {
     const char *key = getenv("ADAPTIVE_L3_SDC_KEY");
@@ -1108,6 +1117,26 @@ static struct AL3Shm *al3_shm_setup(void)
         fd = shm_open(name, O_RDWR, 0600);
         if (fd < 0)
             return nullptr;
+        /* wait until the creator has sized the object: an undersized
+         * mapping would fault on first touch (see header comment).
+         * Healthy path costs one fstat; the 500000 x 10us bound is 5s
+         * in nominal arithmetic but ~31s measured on the dev host
+         * (timer slack makes usleep(10) cost ~60us) and stretches
+         * further under load — on timeout return nullptr (the pick
+         * path idles the child). */
+        struct stat st;
+        bool sized = false;
+        for (int i = 0; i < 500000; i++) {
+            if (fstat(fd, &st) == 0 && st.st_size >= (off_t)sizeof(struct AL3Shm)) {
+                sized = true;
+                break;
+            }
+            usleep(10);
+        }
+        if (!sized) {
+            close(fd);
+            return nullptr;
+        }
     }
     if (creator && ftruncate(fd, sizeof(struct AL3Shm)) != 0) {
         close(fd);

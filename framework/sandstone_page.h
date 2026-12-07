@@ -26,7 +26,11 @@
 #include <stdlib.h>
 
 /* align to a power of 2 */
-#define ROUND_UP_TO(value, n)       (((value) + (n) - 1) & (~((n) - 1)))
+/* The mask must be computed in the width of `value`: `n` may be a 32-bit
+ * `unsigned` (sandstone_page_size()), and a 32-bit `~((n) - 1)` zero-extends
+ * when ANDed with a 64-bit value, clearing bits 32..63 and truncating any
+ * size >= 4 GiB to `size mod 2^32`.  Cast `n` to size_t so the mask is 64-bit. */
+#define ROUND_UP_TO(value, n)       (((value) + (n) - 1) & (~((size_t)(n) - 1)))
 
 /*
  * Page size used for mmap/mprotect alignment.  MUST match the system's actual
