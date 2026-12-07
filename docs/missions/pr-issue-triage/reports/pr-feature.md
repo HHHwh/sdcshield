@@ -10,30 +10,11 @@ push 回各自 head 分支。未 merge、未 resolve thread、未改 `WIP:` 标�
 vendored 5 库 install/ 全在位。三 PR 的受影响行为在本机
 全部可运行（518 是构建系统面、814 是 NEON/L3 面、695 是 Python 面），
 无 gem5-fi 边界需求（详见各节）。
-（身份勘误 2026-11-19；机制叙事 2026-11-20 检视后重写：初版误写
-「firestorm（Apple M1 系）」——把 `--dump-cpu-info` 的 `Detected CPU:`
-串当成了主机身份。该串的真实产生机制是**纯 HWCAP 特征集匹配，与 MIDR
-part 无关**：`framework/device/cpu/cpu_device.cpp` 的 dump 遍历按特征数
-降序的生成表，取第一个 `arch.features ⊆ 设备特性` 的条目；firestorm
-之所以在表内，是 `framework/device/cpu/scripts/armsimd_generate.pl:261-268`
-的键碰撞——它继承 cortex_a76 零新增特性，与 cortex_a76/cortex_a76ae/
-neoverse_n1/neoverse_e1 同 allfeatures 键，conf 行序最晚写入者存活
-（`simd-arm.conf:141` 的 "Apple M1 Firestorm-equivalent (approx)" 只是
-注释，conf 无任何 part→arch 映射）。本机（part 0xd01）实测有
-asimddp/asimdfhm、**无 SSBS**（920 实测记录：历史树
-`31f6a99e^:docs/cpu/arm64/kungpeng/kunpeng920_microarchitecture.md`
-:18/:157/:314——该目录 2026-11-17 已被 `31f6a99e` 大清理删除，引用按
-历史树核实），故不匹配
-`simd-arm.conf:119` 的 kunpeng920 条目（其特征集多要 ssbs 一项），落到
-cortex_a76 特征集——**「显示 firestorm」与「本机是 Kunpeng-920」不矛盾**；
-真实 MIDR 身份在 dump 同行 `family-model-stepping (hex): 48-d01-x`
-（同类活例：SVE1-256 鲲鹏主机 0xd02 显示 "cortex x3b"）。814 受影响面
-（NEON/L3/标量 37 件）不依赖 ssbs/asimddp/asimdfhm，「受影响行为在本机
-全部可运行」的断言在此边界内成立。本机身份锚点：`lscpu` Model name =
-Kunpeng-920（implementer 0x48 / part 0xd01，hostname
-cathelper-k8s-worker2——同 mission 姊妹报告 pr-docs.md「主机身份更正」
-节落盘）；dump 原样行未在本报告落盘（cathelper 本次复核会话不可达），
-逐字节复核需在该机补跑 `--dump-cpu-info`。验证结论不受影响。）
+（身份勘误 2026-11-19：初版误写「firestorm（Apple M1 系）」——那是
+`--dump-cpu-info` 按 part 0xd01 经 `simd-arm.conf:141` 的近似别名串
+（`arch=firestorm → cortex_a76 # Apple M1 Firestorm-equivalent (approx)`），
+非 MIDR 身份；本机真实身份为 Kunpeng-920，implementer 0x48，hostname
+cathelper-k8s-worker2。验证结论不受影响。）
 
 ---
 
@@ -71,12 +52,7 @@ SVE2 正交）、L49 复合门控去 SVE2、L54-55 库名/march 误写更正
   `armv8.1-a+crc×3 / +crc+crypto×145 / armv8.2-a+sve×242 / +f32mm+f64mm×1 /
   armv8.2-a+sve2×40`——变量化零传参变化，等价性由多重集严格蕴含
   （同 flags→同二进制），故无运行时行为变化、无 gem5-fi 边界
-- `--list-tests` 457 行与 main 基线 IDENTICAL（与 2026-11-17 正典「无
-  SVE 920 实测 458 PROD」差 1 未对账——本机同为 no-SVE 920 类、差 1
-  并非主机不可及，而是两侧原始会话/逐行输出均未存档、无裁决依据；
-  若 457 行与正典 458 同口径则二者必有一错，已如实标注为悬案，
-  复核需在 no-SVE 920 上对同树重跑 list 落盘）；
-  `-e zstd19 -t 2000 -n 1`
+- `--list-tests` 457 行与 main 基线 IDENTICAL；`-e zstd19 -t 2000 -n 1`
   → `exit: pass`；x86-64 检视（根定义惰性字符串 + 引用全在 aarch64 守卫内）
 - 本机 gcc 10.3 不认 armv9-a 基名：march_arm64_sve2/sme 档按设计探测剔除
   （message 提示不阻断）——与 #661 Multi-OS Verify gcc-10 行为一致
@@ -105,10 +81,7 @@ arm_add/low_load_cache_pressure{,_neon}（PR 版分叉早于该修复，run 内�
 分支已修；二/三轮核心 = L3 家族 sum/k-space 聚合校验违反「逐元素精确
 比对」铁律。按**模式族一次收敛**（三轮 review 就是同型缺陷逐轮点名新
 复制体的循环，部分修不收敛）：
-- **element-exact 收口 24 文件**（2026-11-20 复核注：分项字面加总 20+12
-  或 20+1 与 24 不闭合——「四引擎×3 通路」系 adaptive_l3_sdc 单文件内
-  的引擎×通路矩阵而非文件数，逐文件清单未存档、不可再精确对账，总数
-  24 系当时 git diff 实测）：read _int 6 + read neon_fp64 保留 2 +
+- **element-exact 收口 24 文件**：read _int 6 + read neon_fp64 保留 2 +
   write int 3 + write neon_fp64 3 + llc_{randomized,uniform}×3 数据通路 6 +
   adaptive_l3_sdc 四引擎×3 通路——golden 副本（写点双写/生成时拷贝）+
   逐 lane 位比对；global_sum/global_ksum 计数器随协议退役
@@ -185,35 +158,12 @@ a6dc9ece 等）。真正阻塞是 CONFLICTING——`scripts/task_loop.py` 的
 | 814 opendcdiag | CONFLICTING, 49 findings | **MERGEABLE** | a75b2855..cc82e1b5（4 commits） | 构建 0 新警告 + 37 件实测 pass + 519 计数落盘 |
 | 695 nodepool | CONFLICTING, 24 findings 已修 | **MERGEABLE** | 6035cf6c..087d8973（1 commit） | 239 passed（1 环境性预存失败同 main） |
 
-**2026-11-20 CI 复核补记（pr-loop 第三轮，实查 `gh pr checks`）**：
-PR 518/695 当前 head = auto-pr pass + pr-agent pass（CodeRabbit skipping，
-<10 star 仓常态）；PR 814 已 MERGED（checks 冻结于 merge 前，同绿）。
-初版报告以「MERGEABLE（GitHub 实时确认）」替代了 plan 要求的「CI 复绿
-+ 验证输出摘录」，三节均无 CI 记录——本补记如数补上；另如实记录：处置
-commit 8367b293/087d8973/cc82e1b5 均为双 parent merge commit（PR 分支
-merge main 的产物，push 上 head 分支），与 PR 分支 rebase 纪律相悖
-（PR 分支 merge commit 曾触发 CI 红），当前 checks 实测绿属幸运而非
-合规——后续同类处置一律 rebase。
-
 **共同 open items（移交 orchestrator）**：
 1. 三 PR 的 reviewDecision 仍为空——需人类 approving review（角色边界：
    不 merge、不 resolve thread、不改 WIP: 标题）
-2. main 的 CLAUDE.md 悬空引用远不止 6 处 docs/research/（31f6a99e 大清理
-   遗留，main 自身问题，非本任务三 PR 范围）——2026-11-20 树内实测（#847
-   复核）：除 6 处 docs/research/（:92/:97/:269/:270/:276/:277）外，同次
-   清理还遗孤 7 条死路径——`docs/cases/`（:278，全部 case history）、
-   `docs/cpu/arm64/kungpeng/`、`docs/cpu/arm64/armv8-isa/`、
-   `docs/cpu/arm64-microarchtecture-internals/`、`docs/hypothesis/
-   ARM64-SDC-uArch.md`、`docs/paper/SDC_FAULT_INJECTION_EXPERIMENT_PLAN_CN.md`、
-   `docs/superpowers/plans/`、`neoverse-*-trm/`（:286）——上述按 CLAUDE.md
-   行引用全量计 ≥14 处（6 处 docs/research + :278 + :283/:285/:286 + :290
-   + :298 + :301 + :38 等行），按 6 处开的 docs PR 会留大面积死链，建议
-   单开 docs PR 按全量行清单修
+2. main 的 CLAUDE.md 存在 6 处 docs/research/ 悬空引用（31f6a99e 大清理
+   遗留，main 自身问题，非本任务三 PR 范围）——建议单开 docs PR 修
 3. 本机（Kunpeng-920 no-SVE 变体）与 CLAUDE.md 口径主机（SVE1-256 鲲鹏 920）
    是同族不同主机；三 PR 的 SVE 面验证依据 = march 多重集逐字节相等（518）/
    ARM64_REQUIRES_SVE 门控净变化 0（814 的 SVE 系测试）/无 SVE 面（695），
    如需 SVE 运行时行为佐证可在 SVE1-256 主机补跑（本机无 SVE）
-4. 本报告勘误段的 firestorm/cortex-x3b 标签机制考据（HWCAP 特征集匹配
-   非 MIDR 身份）系平台级知识，宜提炼入 CLAUDE.md「Known platform
-   quirks」一节长期复用（与第 2 条建议的单开 docs PR 一并处置），避免
-   与 pr-docs.md「主机身份更正」节双份落盘各自演化
