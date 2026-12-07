@@ -37,6 +37,12 @@
 #ifndef HWCAP_ATOMICS
 #define HWCAP_ATOMICS (1UL << 8)
 #endif
+/* The qspinlock bitfield layout above (locked = byte 0 of the 32-bit word)
+ * and the sub-word strb/stlrb/stlrh helpers below address byte lanes
+ * little-endian; refuse a big-endian aarch64 build instead of corrupting
+ * the lock word byte positions at runtime. */
+static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__,
+              "qspinlock bitfield + sub-word byte addressing requires little-endian");
 #endif
 
 namespace vmcore_qspin {
@@ -156,7 +162,9 @@ static inline uint64_t now_ns()
 
 #ifdef __aarch64__
 
-__attribute__((target("arch=armv8.2-a+lse"), noinline))
+/* LSE is ARMv8.1; the runtime gate checks exactly HWCAP_ATOMICS, so the
+ * target string must not assume any ARMv8.2 feature. */
+__attribute__((target("arch=armv8.1-a"), noinline))
 static uint32_t lse_casal32(volatile uint32_t *ptr, uint32_t expected, uint32_t desired)
 {
     uint32_t old = expected;
@@ -167,7 +175,7 @@ static uint32_t lse_casal32(volatile uint32_t *ptr, uint32_t expected, uint32_t 
     return old;
 }
 
-__attribute__((target("arch=armv8.2-a+lse"), noinline))
+__attribute__((target("arch=armv8.1-a"), noinline))
 static uint16_t lse_swpalh(volatile uint16_t *ptr, uint16_t val)
 {
     uint16_t old;
