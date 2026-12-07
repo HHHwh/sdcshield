@@ -69,7 +69,7 @@ bash scripts/run/sdc_detect.sh
 
 | 旗标 | 作用 |
 |---|---|
-| `--quality=0` | 跑 PROD+BETA。**必须加**：`arm64_sdc`（di/dt 电压骤降专项）等 10 个 BETA 用例不加会被跳过（分级与 `sched_storm×4` 降级历史见「用例质量分级」） |
+| `--quality=0` | 跑 PROD+BETA。**必须加**：`arm64_sdc`（di/dt 电压骤降专项）等 110 个 BETA 用例不加会被跳过（分级与 `sched_storm×4` 降级历史见「用例质量分级」） |
 | `-T forever` | 整套用例无限轮转。SDC 故障窗口极稀疏（CPU179 实测占空比 ~0.06%），长驻留是检出关键 |
 | `-t 60s` | 每用例 60 秒。SEVI 实测 >80% 的首错在 10 秒内出现，60s 有 6 倍余量 |
 | `-Y` | 结构化 YAML 日志（取证格式） |
@@ -100,6 +100,8 @@ sudo bash scripts/sdc-excite-reproduce/excite.sh --stop   # 停止（保留断�
 
 run 模式需 root（sudo）、幂等可重入（已安装/活跃服务自动跳过，`state.json` 断点保留）；`SDC_BIN` 指定二进制，`SMOKE_TIMEOUT_S` 覆盖冒烟门上限（默认 2400 秒，慢板机器可调大）。链路：预检（fail-loud + L0 冒烟门）→ systemd 单元 → sdc-monitor 联锁 → 战役冒烟门（不过不上线）→ L1-L5 状态机战役（冷机代表集 → 谱系扫档 → 多样性轮转 → 专项轮换 di/dt·热·NUMA → 深驻留，事件取证 + 断点续跑）；M2 事件栈按 [运维手册](docs/sdc-excite-reproduce/operations-runbook.md) 拉起（`-h` 看完整帮助）。
 
+SDC 激励/复现战役（M0–M5）的机侧运维细分脚本同在 `scripts/sdc-excite-reproduce/`：`status.sh` 只读巡检（9 服务 / 战役进度 / M2 事件流 / 电压频率 / SEL / 磁盘 / 告警，即 `--status`）、`start.sh` 直接启动（跳过预检与冒烟门）、`stop.sh` 停止（保留断点，即 `--stop`）——完整运维流程（9 服务、BLACK 恢复、演练排期、巡检模板）亦见[运维手册](docs/sdc-excite-reproduce/operations-runbook.md)。
+
 **四工具路由**：
 
 | 场景 | 命令 |
@@ -123,7 +125,7 @@ run 模式需 root（sudo）、幂等可重入（已安装/活跃服务自动跳
 | [`third-party/rpms/openEuler-22.03/`](https://github.com/wangxumarshall/sdcshield-rpm-22.03.git) | 22.03 LTS / SP1–SP4 |
 | [`third-party/rpms/openEuler-24.03/`](https://github.com/wangxumarshall/sdcshield-rpm-24.03.git) | 24.03 LTS / SP1–SP4（SP3 = 基准版本） |
 
-预构建二进制（git 08c37be3，2026-09-12 构建）含 221 个 PROD 用例——少于源码构建（PROD 源码全量上界，随源码演进、现值 499），少的是镜像内未含的 vendored 计算库测试组；用例计数口径见「用例质量分级」。
+预构建二进制（git 08c37be3，2026-09-12 构建）含 221 个 PROD 用例——少于源码构建（本构建 PROD 全量 651；`libclang_rt.builtins.a` 在场的严格源码上界 653——含 `crt_builtins{,_sve}` 2 个 PROD；均随源码演进）。差值归因：82 个系镜像未含的 vendored 计算库测试组（ipsec 70 + openssl 3 + openblas 5 + sleef 2 + acl 2），其余 348 个系 2026-09-12 以来源码树演进新增；用例计数口径见「用例质量分级」。
 
 > **旧二进制判读警示**：2026-09-12 预构建二进制是 eigen 满核假阳修复（2026-10-24）**之前**的构建——其上 `eigen_svd_double`/`eigen_sparse` 的满核 FAIL 按旧口径判读为已知 ULP 级良性抖动（`-n 1` 复跑通过即可），不升级为 SDC 嫌疑；"满核挂 = SDC 嫌疑"的判读规则仅适用于含修复的构建。用旧二进制跑 24h 战役脚本须显式恢复旧白名单（含修复的源码构建不需要、也不应设置）：
 >
@@ -218,6 +220,19 @@ cd scripts/offline-build/
 
 ## 质量保障与 CI 基础设施
 
+SDCShield 的检测结论必须可信，因此仓库把「质量保障」做成贯穿开发—检视—CI—发布的全流程自动化体系，总体架构：
+
+![Agent 全流程自动化总体架构](docs/build-deploy-pr-ci/agent-full-automation.png)
+
+四层机制（工程细节见下文各小节）：
+
+1. **PR 检视-修复闭环（六阶段，绝不自动 merge）**——push 到特性分支自动开 PR；五路检视：四个外部 SaaS bot（Codex / CodeRabbit / PR-Agent / Greptile）+ 本地无头 claude 对抗检视；`scripts/pr_loop.py` 驱动 Status → Wait → Collect → subagent 批判性处置（逐条拒绝或修复并说明）→ 修复提交触发新一轮检视 → 循环至 READY_TO_MERGE → **人工 merge**。合入权永远在维护者手中。
+2. **无人值守任务闭环（task-loop）**——main CI 红 / main 增量审查 / 会话 / issue 统一进入 `agent-task` 队列，headless agent 修复后开 PR，走同一条检视闭环，最终仍由人工 merge（`scripts/task_loop.py`）。
+3. **CI 哨兵与发布闸门**——每日 cron 在 15 个 openEuler 版本容器内全量构建 + 全用例 × 全参数验证（`multi-os-verify.yml`）；PR 级 lint / DCO / 随机性门禁 / 多版本构建；发布链 `release-all.sh` 以 15 × `RESULT: PASS` 为硬闸。
+4. **安全与稳定性扫描**——CodeQL / Gitleaks / osv-scanner / zizmor（每周全量 + PR 增量）；ASan+UBSan 夜巡；本地 15 镜像 × 29 条严格选项矩阵（`scripts/lts-stability/`）。
+
+架构设计、PR 状态机与分阶段路线图见 [agent-full-automation.md](docs/build-deploy-pr-ci/agent-full-automation.md)、[PR 检视-修复闭环手册](docs/build-deploy-pr-ci/pr-loop.md)、[task-loop 手册](docs/build-deploy-pr-ci/task-loop.md)。
+
 ### GitHub Actions 每日多 OS 自动验证（`.github/workflows/multi-os-verify.yml`）
 
 CI 哨兵（与上节 `release-all.sh` 发布链路互补）：每天 UTC 04:00（北京时间 12:00）自动触发 + 手动 `workflow_dispatch`；15 个镜像 × 15 job 并行（openEuler 20.03/22.03/24.03 × LTS+SP1~SP4，运行在 `ubuntu-24.04-arm` 托管 aarch64 runner 的 ghcr.io 构建镜像内）。每 job 构建后由 `scripts/gha/verify-params.py` 做全量用例 × 全量参数功能测试（`--quality=-1` 全覆盖、`-n 1/4/8` 三档、openblas `mdim` 扫谱、selftests 正负集），`benchmark.sh` 采跨 OS 基准，`report` job 汇总 15 份结果成「用例 × 版本」矩阵。零执行与全 skip 两层判定：任一阶段连一条结果记录都没有即按失败处理，不静默放过坏门；`all-quality` 阶段允许只有 skip 记录的通过（仍需 `seeds>0` 证据），并发档与 `mdim` 档要求至少 1 个 `pass`（全 skip 判 FAIL）。镜像需先推到 `ghcr.io/wangxumarshall/sdcshield-offline`。详见 [multi-version-build-deploy.md](docs/build-deploy-pr-ci/multi-version-build-deploy.md) 与 [scripts/gha/README.md](scripts/gha/README.md)。
@@ -238,17 +253,6 @@ PR（`pr.yaml`，arm64-only）：lint（tabs/codespell/actionlint）→ 新增�
 
 本地 podman 上的最严格验证入口（GHA 日报的本地超集）：15 镜像 × 29 条严格选项矩阵 × 全部测试用例（含 `--quality=-1` SKIP 级、三 RNG 引擎、cpuset 跨 NUMA、全部 `-O` 旋钮、selftests、`--on-crash=context` 等）。每镜像容器内原生构建全功能二进制后跑严格矩阵，全部 15 PASS 才 exit 0——2026-09-17 全链路实测 **15/15 PASS**（过程中发现并修复 8 个跨版本软件 bug）。用法与设计见 [scripts/lts-stability/README.md](scripts/lts-stability/README.md)。
 
-## OpenSSL SHA（`openssl_sha`，默认构建）
-
-`openssl_sha` 经 OpenSSL 计算 SHA-256/384/512 与 golden 比对。默认 `ssl_link_type=dynamic`，优先 vendored OpenSSL（`third-party/openssl/`），`install/` 缺失回退系统 `libcrypto`，两者皆无则跳过 SSL 测试；构建方法见「从源码构建」。
-
-| `ssl_link_type` | 行为 |
-|---|---|
-| `dynamic`（默认）| 优先 vendored OpenSSL，回退系统 `libcrypto`，构建期动态链接 |
-| `static` | 同上，链接静态 `libcrypto` |
-| `loaded` | 运行期 `dlopen()` 加载 `libcrypto` |
-| `none` | 禁用 OpenSSL；无 `openssl_sha` |
-
 ## Vendored 计算库（third-party/，SDC 负载扩展）
 
 仓库 vendor 了高优化度计算库作为 SDC 压测负载（2026-09-15 起）——文献结论（见 [SDC_RESEARCH_for_SDCShield-负载设计.md](docs/paper/SDC_RESEARCH_for_SDCShield-负载设计.md)，31 篇论文综合）：高度优化的第三方库等价于人工写好的数据流型 FU 饱和序列，向量 FMA/GEMM 是第一大 SDC 源。每个目录保留上游官方 tag tarball 溯源，`build.sh` 幂等构建到 `install/`；缺席时的优雅降级见「从源码构建」。
@@ -262,6 +266,17 @@ PR（`pr.yaml`，arm64-only）：lint（tabs/codespell/actionlint）→ 新增�
 | `third-party/isa-l/` | Intel isa-l 2.32.1（BSD-3，Makefile.unx 路径，aarch64 无需 autoconf/nasm） | 静态 `libisal.a` | `isal_igzip`（igzip deflate/inflate 往返，aarch64 汇编内核）；10 个 `isal_crc*`（NEON pmull CRC16/32/64）。`install/` 缺失时**回退系统 `libisal`**（openssl 式两级 gate） |
 
 OpenBLAS 单线程（`USE_THREAD=0`）是刻意设计：库内多线程引入非确定性归约顺序（假阳性）；`USE_LOCKING=1` 让"每核一 worker"并发调 `cblas_*gemm` 时内部 packing 缓冲池不互踩（实测无锁 8 线程即出错配、加锁后 128 核 30s 零错配），锁只保护缓冲表元数据、不改计算结果。
+
+### OpenSSL SHA（`openssl_sha`，默认构建）
+
+`openssl_sha` 经 OpenSSL 计算 SHA-256/384/512 与 golden 比对。默认 `ssl_link_type=dynamic`，优先 vendored OpenSSL（`third-party/openssl/`），`install/` 缺失回退系统 `libcrypto`，两者皆无则跳过 SSL 测试；构建方法见「从源码构建」。
+
+| `ssl_link_type` | 行为 |
+|---|---|
+| `dynamic`（默认）| 优先 vendored OpenSSL，回退系统 `libcrypto`，构建期动态链接 |
+| `static` | 同上，链接静态 `libcrypto` |
+| `loaded` | 运行期 `dlopen()` 加载 `libcrypto` |
+| `none` | 禁用 OpenSSL；无 `openssl_sha` |
 
 **全核压测终验**（实测 8806/8806 迭代全 pass，2026-09-15，鲲鹏 920 128 核）：
 
@@ -343,9 +358,11 @@ bash scripts/run/sdc_machine_scan.sh                         # 无 root 降级�
 
 ## 测试用例与检测能力
 
+ARM64 的 `vmcore_repro` 五项用例覆盖混合位宽 qspinlock、模拟调度队列及真实 Linux 内核调用。使用 `--full-log` 可查看锁交棒次数、实体父链遍历深度和实际跨 NUMA 迁移次数。内核压力用例为 BETA。运行参数、错误签名和验证条件见[检测审查与修复记录](docs/reports/2026-12-04-vmcore-repro-audit.md)。
+
 ### ARM64 spec 策略与默认用例集（2026-10-27 起）
 
-sdcshield 启动时探测一次芯片规格（`arm64_spec_get()`：SVE/SVE2/SME/SME2 扩展位 + **架构最大** VL/SVL 档位——向内核请求天花板并读回实际授予值；"当前 VL" ≠ "最大 VL"，sysctl 可能压低默认值）。默认测试集在**选择期**按每个用例声明的 `arm64_requires` 与 `arm64_min_vl_bits`（`framework/sandstone.h`）过滤，只保留芯片能执行的用例——默认用例数 **host-dependent**：SVE1 主机实测 565 PROD（2026-11-03 merge 复核；`--quality=0` 675、`--quality=-1` 683；= main `#472` 迁移/增量 + feat/eigen-sve-unification +12 SVE eigen − bidiag）；无 SVE 鲲鹏 920 **主机 2026-11-17 实测 458 PROD（`--quality=0` 566、`--quality=-1` 570，含 111 迁移用例（`arm0102_*` 基础 10 项 2026-11-03 退役）+ 7 arm_add 新探针 + 14 个 _neon 变体 + 9 个 633 cache 族新测试的口径，vendored 5 库 install/ 全在位——依赖缺位会相应减对应测试组；eigen SVE 分支 12 新 + 退役 bidiag 与 SVE2 配套 14 全部 `ARM64_REQUIRES_SVE/SVE2` 门控，无 SVE 主机净变化 0；完整时序链见「用例质量分级」footnote）**。PR #814 merge 后（L3_cache_920 统一目录 + FP64/L3 家族 + 退役 main 侧 neon_*/cache 重复件与 4 件 FP64 复制体）本机（firestorm, no-SVE）2026-11-18 实测 **521 PROD / 630 q0 / 634 q-1**（= 458 基础上 + L3_cache_920 目录净增 62 + fmov_train 对 2；0102 主机 2026-11-18 晚实测 522/631/635，host-dependent 以各机实测为准；完整时序链见「用例质量分级」footnote）。**+fmov_train_gdroop 四件**（2026-11-23，全核同步全局 droop 激发四件套——asm 单寄存器/pair 孪生 + intrinsics 受控编码判别对，研究仓 bfc5561d/39b84830/6671cac6/87af4dad 逐字节回迁，0102 主机即原验证机全链重验）后，0102 主机 2026-11-23 实测 **521 PROD / 630 q0 / 634 q-1**（回迁前当日基线 517/626/630——11-18 晚 522 与其后 main 的退役/新增提交（1eb9ea31 4 件 FP64 复制体退役等、f0a9bead loop_check_m 新增）之间推算链不可精确拼接，以实测为准）。**+fmov 目录 10 件**（2026-11-25，346 套件 SIMDFPLoadStoreMemLoopCpy 谱系 LDP/STP 访存拷贝探针族——P05 双向乒乓轮换 ALU / P06 5a_a5 数据面判别 / P08 对式纯拷贝基线 / P13 双源 EXT 跨通道 × asm/intr 受控编码判别对 + adaptive_ldp_stp/`_intr` 双引擎 54/27 组合自适应（shm 墙钟锚点，asm/intr 独立前缀可同 run 并行）；研究仓 2c984f8a…2e0bafea 逐字节回迁，0102 主机即原验证机全链重验）后，0102 主机 2026-11-25 实测 **531 PROD / 640 q0 / 644 q-1**。**+neon_920 17 件**（2026-11-26，见「neon_920」节与「用例质量分级」footnote）后，本机（SVE1-256）2026-11-26 实测 **744 PROD / 756 q0 / 764 q-1**（0102 待复测）。**+L2_cache 整族 57 件 63 id**（2026-11-27，19 族 × 128k/256k/512k 三档 L2 驻留扩展族逐字节回迁，见「L2_cache」节）后，本机（SVE1-256）2026-11-27 实测 **807 PROD / 819 q0 / 827 q-1**（+63 精确；0102 待复测）。**+bit41_dram_stream_arm**（2026-11-27，issue #874：950 机 bit-41 地址通路 SDC 快速复现器——全核单缓冲 NEON 流式 RMW 4MiB/线程（DRAM/NoC 饱和 ~94GB/s 形态，边际核 150-185s 崩溃）+ 20s 间隔冷校验，2^41 XOR 差打 BIT-41 标签；复现器而非数据面检查器，用户态干净 pass 不构成缺陷不在的证据）后，本机（SVE1-256）2026-11-27 实测 **808 PROD / 820 q0 / 828 q-1**（0102 待复测）。
+sdcshield 启动时探测一次芯片规格（`arm64_spec_get()`：SVE/SVE2/SME/SME2 扩展位 + **架构最大** VL/SVL 档位——向内核请求天花板并读回实际授予值；"当前 VL" ≠ "最大 VL"，sysctl 可能压低默认值）。默认测试集在**选择期**按每个用例声明的 `arm64_requires` 与 `arm64_min_vl_bits`（`framework/sandstone.h`）过滤，只保留芯片能执行的用例——默认用例数 **host-dependent**（SVE1 主机当前 565 PROD；无 SVE 鲲鹏 920 当前 458 PROD——各主机 `--quality=0`/`--quality=-1` 口径与全部带日期实测、merge 审计链见[用例计数台账](docs/evidence/test-count-ledger.md)）。
 
 - `-e` / `--test-list-file` **旁路过滤**：显式请求的用例仍会注册，能力不足时诚实 SKIP（附理由）。
 - **控制线程**在 `test_init` 前 pin 到芯片最大档（aux 线程与 worker 继承，init golden 与 run lane 档位一致）；每个 SVE/SVE2 worker 重新 pin 并校验读回——pin 被拒 = SKIP，读回不符 = FAIL。
@@ -363,19 +380,19 @@ sdcshield 启动时探测一次芯片规格（`arm64_spec_get()`：SVE/SVE2/SME/
 
 ### SVE 用例全 VL 验证矩阵（2026-10-30 收口）
 
-190 个 SVE 用例（tag∪name 枚举口径）× 128/256/512-bit 三档真实证据矩阵（570 格）：**560 pass（469 直绿 + 91 有界几何）+ 1 合法 SKIP + 9 gem5 边界格 + 0 FAIL**，本轮运动零测试代码缺陷（冻结基线上另有 5 个测试携带 PR #316 检视事后修复的越界缺陷，其 pass 是弱证据，见 matrix.md §4 † 脚注）。范围限定（audit #395 口径，triage-256 §7/环境事件 2）：2026-10-29 256 腿 seed2 首跑期间 ~09:01 整机重启一次——未做 SEL（ipmitool）/pstore/journalctl 取证、原因未决，按本仓 SDC 检出使命列候选稳定性信号，不属「零测试代码缺陷」覆盖面；该腿进程层结局亦未证（尸体被重跑覆盖，框架崩溃候选未排除）；seed2 数据全部来自重启后 23 分钟同机的有界重跑（含 `mem_disambig_alu_sve.buffer_bytes=4096`，不再进入超时杀灭路径），若重启根因为硬件/内核故障，其「全绿」排除性证据力相应折损（SEL/journal 为跨重启持久取证面，是否仍可及未实测）。三档采集：128 = `SDCSHIELD_ARM64_SPEC_MAX_VL=128` 进程内降档、256 = 原生（各 2 seeds；其中 25 个超时格以 **clamp 下限最小激发几何**取证（128 腿逐字拷贝同值的 26 项 baked = 此 25 项 clamp 下限 + 1 项 `acl_gemm_sve.dim=512` Ruling B 标定，同为远小于自适应值的有界几何）——clamp 下限 = 最小激发强度，功能正确性成立、**不构成满强度激发证据**，量化与限定见 triage-256 §5「证据强度限定」；两 seed 在此 25 格的证据不对称（audit #624）：seed2 腿内有界绿有机械证据（`native-256-LCG1002.summary.txt` 逐格 pass/迭代/runtime 行，git 历史 `31f6a99e^` 可取回），seed1 的绿只来自腿外单测重跑——其 25 份日志按协议写易失 `/tmp/bounded1001/`、从未入库，无任何工件可复核（git 历史亦无；`native-256-LCG1001.summary.txt` 同格仅记录 `timed out`），逐格数字仅存 triage-256 §5 的 markdown 转写，「各 2 seeds」链的 seed1 半边为纯叙述）、512 = gem5 SE 跑真二进制（功能正确性语义，压力维度由 native 腿承担）。边界注记：① 唯一 SKIP = `sve512_fmmla_arm@128`——F64MM 在 VL<256 架构性 UNDEFINED（实测 SIGILL）；② 9 个 gem5 边界格（2×PMULL64 GCM + 3×DC-CIVAC + 4×仿真速超时）native 两档全绿。证据钉在冻结基线 `12ccda540fd4`：`matrix.md`（机械生成，重跑即复现——前提为 #376 之后的树，冻结基线树上引文锚 FATAL，见 matrix.md §0.1）+ 逐腿分诊 `triage-{128,256,512}.md`（同目录）——该组证据文件原位于 `docs/superpowers/inventory/sve-all-vl-campaign/`，已随 31f6a99e（2026-11-17）清理出库，git 历史 `31f6a99e^` 可取回。
+190 个 SVE 用例（tag∪name 枚举口径）× 128/256/512-bit 三档真实证据矩阵（570 格）：**560 pass（469 直绿 + 91 有界几何）+ 1 合法 SKIP + 9 gem5 边界格 + 0 FAIL**，本轮运动零测试代码缺陷。三档采集：128 = `SDCSHIELD_ARM64_SPEC_MAX_VL=128` 进程内降档、256 = 原生（各 2 seeds）、512 = gem5 SE 跑真二进制；证据钉在冻结基线 `12ccda540fd4`。范围限定（整机重启候选信号、clamp 下限证据强度限定、seed1/seed2 证据不对称披露）与逐腿分诊全链见[全 VL 战役证据](docs/evidence/sve-all-vl-campaign.md)（原始 matrix/triage 文件已随 31f6a99e 清理出库，git 历史 `31f6a99e^` 可取回）。
 
 | 检测域 | 代表用例 | 检测能力 |
 |---|---|---|
-| 内存 / 拷贝 | `memcpy_l{1d,2,3}_cache_size`、`memcpy_rewr`、`mem_disambiguation`、`mmu_stress_arm`、`random_access_sweep` | 各级缓存带宽、store-to-load 转发、跨行一致性与内存序、TLB 扰动、大 mmap 随机偏移/块长扫掠（NEON RMW 字节精确校验，knob: mode/valmode/size_mb） |
+| 内存 / 拷贝 | `memcpy_l{1d,2,3}_cache_size`、`memcpy_l2_cache_size_neon_fp64`、`memcpy_rewr`、`mem_disambiguation`、`mmu_stress_arm`、`random_access_sweep` | 各级缓存带宽、store-to-load 转发、跨行一致性与内存序、TLB 扰动、大 mmap 随机偏移/块长扫掠（NEON RMW 字节精确校验，knob: mode/valmode/size_mb）；FP64 NEON 数据通路 L2 拷贝+FMA 字节精确变体（标量 libm fma golden + IEEE-754 特殊值类别检查） |
 | 缓存 / 互联 | `cachebounce`、`mesh_upi_*`（46，含 18 个 SVE 变体） | cache line 弹跳、CLFLUSH 压力、MESH/UPI 多核读写协同 |
-| 锁 / 原子 | `lock*`、`lockless_cmpxchg*`、`atomic_simd_*`、`spinlock_*`（31） | 锁指令、无锁 cmpxchg、128/256/512 位原子、自旋锁各类竞争（ARM64 atomic） |
+| 锁 / 原子 | `lock*`、`lockless_cmpxchg*`、`atomic_simd_*`、`spinlock_*`（47；源码 glob 计 49，`atomic_simd_{128,256}_unaligned` 2 项 meson 注释不构建——构建口径 47） | 锁指令、无锁 cmpxchg、128/256/512 位原子、自旋锁各类竞争（ARM64 atomic） |
 | 向量 / SIMD | `swizzle`、`insert_extract`、`kreg1`–`kreg9`、`gather*` | NEON 排列/插入抽取、掩码寄存器（x86 k-reg 仿真）、gather/scatter |
 | FMA / 浮点 | `fma`、`fma_patterns_*`、`fma_tail*`、`fpu_special_values` | FMA 模式与尾数精度穷举、特殊值逐字节 golden 比对 |
 | 算术 / 大整数 | `adcx`、`adox`、`adcxlong`、`adcx_arm`、`bigint_mulx_arm`、`gmp_big*` | 进位/溢出链、GMP 大整数乘加、高汉明距离操作数压满加法器 |
 | CRC / 校验 | `crc32`、`isal_crc{32,64}_*`、`zpclmul*` | `crc32` 指令、isa-l CRC32/CRC64 各标准、zlib PCLMUL 折叠 |
 | 压缩 | `zlib*`、`zstd*`、`zfuzz`、`isal_igzip` | zlib/zstd 压缩-解压往返、各级别、fuzz、isa-l deflate/inflate 往返（`-O isal_igzip.level=0..3` 扫四套 match-finder 数据结构） |
-| 线性代数（Eigen） | `eigen_gemm_*`、`eigen_sparse`、`eigen_svd*`（含 `_cdouble_sve`；14 个 SVE 用例各有 `_sve2` 配套——armv8.2-a+sve2 编译目标（GCC 10+ 可编；2026-11-17 前曾用 armv9-a+sve2，该架构名需 GCC 11+，曾致 20.03/22.03 gcc-10 镜像 Build 红），门控 SVE2，见「用例质量分级」footnote） | GEMM、稀疏 Cholesky、SVD（BDCSVD/Jacobi）施压 FMA/向量 |
+| 线性代数（Eigen） | `eigen_gemm_*`、`eigen_sparse`、`eigen_svd*`（含 `_cdouble_sve`；14 个 SVE 用例各有 `_sve2` 配套——armv8.2-a+sve2 编译目标（GCC 10+ 可编；march 切换与 objdump A/B 审计链见[SVE2 配套审计](docs/evidence/sve2-companion-objdump-audit.md)），门控 SVE2） | GEMM、稀疏 Cholesky、SVD（BDCSVD/Jacobi）施压 FMA/向量 |
 | 线性代数（OpenBLAS） | `openblas_dgemm`、`openblas_sgemm`、`openblas_zgemm`、`openblas_cgemm`、`openblas_lu` | NEON FMA 微内核 GEMM 四种 lane 组织，每迭代 copy/compute/verify；`openblas_lu` = LAPACK dgesv 主元分支 + 三重 golden 比对；knob 语义见「Test knob」总表 |
 | 超越函数（SLEEF） | `sleef_neon`、`sleef_sve` | 多项式 FMA 依赖链 × 宽向量，逐字节 golden 比对；u10 + u35 双精度档 + asin/atan/cbrt/log10/sinh/tanh/pow 函数族；`sleef_sve` 需 SVE 硬件（无则干净 skip），all-VL 128..1024-bit 真 VLA；足迹旋钮见「Test knob」总表 |
 | FFT（pocketfft） | `pocketfft_fft` | 复数 FFT + 实数 rfft 前向 golden 比对：位反转抽取重排 + 旋转因子 FMA 蝶形链；`-O pocketfft_fft.n=N` 扫因子谱系（pow2 / Bluestein 质数 / 混合 radix） |
@@ -397,10 +414,10 @@ sdcshield 启动时探测一次芯片规格（`arm64_spec_get()`：SVE/SVE2/SME/
 |---|---|---|---|
 | -1 | SKIP | `quality >= -1` | 8 |
 | 0 | BETA | `quality >= 0` | 110 |
-| 2 | PROD（默认）| `quality >= 2` | 569 |
-| | **合计** | | **687** |
+| 2 | PROD（默认）| `quality >= 2` | 571 |
+| | **合计** | | **689** |
 
-> 上表为 ARM64 gcc 构建的源码全量口径（2026-11-03 merge 复核，口径为构建出的 sdcshield 二进制 `tests` section 实例机械计数——含 SME/SVE2 组 4 个 PROD 用例 `sme_fmopa_stress_arm`/`sme_fmopa_za_arm`/`sme_za_tileview_arm`/`sve2_cross_precision_arm`，它们仅在相应硬件可执行。本 merge = main 侧 2026-11-02 opendcdiag 研究仓迁移增量 +121（21 PROD + 100 BETA `sdc_fuzz_*`）+ 同日 arm_add 新探针 +7 PROD + _neon 变体 +14 PROD + 633 cache 族新测试 +9 PROD，叠加 feat/eigen-sve-unification 分支 +12 SVE eigen 用例（8 PROD + 4 SKIP）− 退役 `eigen_svd_bidiag_sve`（1 PROD，dense SVE FMA 场景由 `eigen_svd_double_sve` 承接）；main 侧 2026-11-02 对迁移后全量的推算表 652（基于 2026-11-01 旧表 501 叠加——该 501 经 feat/eigen-sve-unification 考古为 SVE1 过滤后集合且较同日实测虚高 1，推算链不可精确拼接）与本 merge 机判 687 的差异未逐例考古，以实测为准）。运行时实际数量随芯片 spec 过滤：SVE1 主机 2026-11-03 merge 后实测 **565 PROD**（q0/q-1 = **675/683**）；无 SVE 鲲鹏 920 **2026-11-02 实测 439 PROD / 547 q0 / 551 q-1**（main 侧迁移/arm_add/_neon/cache 增量后口径；eigen SVE 分支 12 新用例 + 退役 bidiag 全部 `ARM64_REQUIRES_SVE` 门控，无 SVE 主机净变化 0）。无 SVE 鲲鹏 920 **2026-11-17 实测（main `d50ceee0`，vendored 5 库 install/ 全在位）458 PROD / 566 q0 / 570 q-1**（`arm0102_*` 基础 10 项 2026-11-03 退册、迁移组现存 111；`418e4e09`→`d50ceee0` no-SVE 可见集 diff 为空——eigen SVE 12 新/退役 1 与 SVE2 配套 14 全 SVE/SVE2 门控，净变化 0；439→458 的中间推算链不可精确拼接，以实测为准）。cn23154 复现分支（clang/libc++，含 SME 用例）2026-09-28 实测：默认 322，`--quality=-1` 全量 333。PR #814 merge 后（2026-11-18，firestorm no-SVE 本机实测）：**519 PROD / 628 q0 / 632 q-1**——L3_cache_920 统一目录（标量 14 + NEON 5 + FP64 10 + adaptive 1 = 30 件）取代 main 侧 cache/ 4 件与 neon_*/lock 重复件，净增 62；其中 4 件 FP64 逐字节复制体（avx2_read_only/sse_read_L3/sse_read_only/avx512_asymm_read_only 的 neon_fp64 版）经检视退役。2026-11-13 feat/eigen-sve2-companion 批次追加 **14 个 SVE2 配套用例**（SVE 系 14 个的逐一镜像：BDCSVD×5 + JacobiSVD×4——SKIP 级跟随 Jacobi + GEMM×5；门控 `ARM64_REQUIRES_SVE2`，**本机（SVE1）所有 list 口径不可见——spec 过滤先于 list，仅 `-e` 显式注册并诚实 SKIP**；SVE2 主机默认集将 +10 PROD、`--quality=-1` 口径 +14，机判 `tests` section 实例计数 687 → **701**）；诚实边界（2026-11-17 修正）：配套用例压力内核 = SVE1 子集在 SVE2 硬件向后兼容执行；但 GCC 在 +sve2 下把 Eigen 拷贝管线（call_assignment/gemm_pack_rhs 别名检查环路）惯用化为 WHILEWR——SVE2-only 地址重叠测试指令（主仓 40 个 `_sve2` 目标库共 1549 实例分布于其中 35 库；旧「零 SVE2-only」审计清单遗漏此类，binutils SVE1-only 汇编门实测修正；系拷贝管线而非压力内核，#661 时代即已存在，armv8.2-a+sve2 降级后逐库计数不变；用例 HWCAP2_SVE2 门控，仅 SVE2 硬件执行，运行面无影响），功能验证 = gem5 SE 配对矩阵 10 body 族 × 8 腿（同档 sve2↔sve checksum 逐字节一致）+ FS 真二进制腿（dispatcher 路径：`eigen_svd_double_sve2 -n 2`，VL=128，pass）。**2026-11-23 fmov_train_gdroop 四件回迁**（全核同步全局 droop 激发：asm `fmov_train_gdroop_ldr_str`/`_ldp_stp` + intrinsics `_ldr_str_intr`/`_ldp_stp_intr` 受控编码判别对；研究仓 bfc5561d/39b84830/6671cac6/87af4dad 逐字节回迁，0102 主机（即原验证机）全链重验：三档 + 极端 knob + golden^1 位翻转 4 核全检出 + objdump 判别门）后 0102 主机实测 **521 PROD / 630 q0 / 634 q-1**（回迁前当日基线 517/626/630）。**2026-11-25 fmov/ 目录 10 件回迁**（346 套件 SIMDFPLoadStoreMemLoopCpy 谱系：`ldp_stp_cpy_p05/p06/p08/p13` asm 探针 + `_intr` intrinsics 受控编码判别对孪生（P08 对式纯拷贝基线 / P13 双源 EXT #8 / P05 乒乓轮换 ALU+fold100/fold99 双金身 / P06 5a_a5 数据面）+ `adaptive_ldp_stp`/`_intr` 54/27 组合自适应双引擎（shm 墙钟锚点 chassis 复刻 adaptive_mem_sdc，asm/intr 独立 shm/env 前缀可同 run 并行）；研究仓 2c984f8a…2e0bafea 逐字节回迁，0102 主机（即原验证机）全链重验：每件 -n1/满载 + check-scalar-golden 金身门（含 constprop 克隆全匹配）+ intrinsics 臂 objdump 防 memcpy 折叠判别门（0 折叠实证）+ 双引擎并行 shm 前缀隔离与死 ppid 收割器实证）后 0102 主机实测 **531 PROD / 640 q0 / 644 q-1**。**2026-11-25 adaptive_mem_sdc 引擎二次回迁**（研究仓 sdcshield-wangxu-neon 工作区快照，非逐字节：autoci 独有的 #868 latecomer fstat 门控与 @test parblock 重放于快照之上，其余 6 文件字节一致——str 轴重定义 = 链式拷贝数（str2/3/4 = 2/3/6 次拷贝、逐节 asm-volatile 重载刚存地址，dst 收尾——store→load 转发 + 寄存器依赖链双谱系 LSU 激发）+ {64K..512K} 运行时足迹档（40/30/20/10 加权抽取 + MemAvailable 守卫下修/诚实 SKIP）+ `PROFILE=stress|soak` 引擎（`adaptive_mem_sdc_stress.cpp`：13 个 canary 看守缓冲、标量直算/等价改写/NEON 冗余三算 + FP64 定点金身、1..64B 多粒度非对齐/跨行/随机访问、每 sweep 独立冻结 golden、`ADAPTIVE_MEM_SDC_INJECT` 确定性单 bit 注入自检——intentional_injection 分类与真 SDC 显式区分）+ `adaptive_sdc_*` 取证库（`adaptive_mem_sdc_detect.cpp/.h`：统一 check_bytes——memcmp 快路 + CRC32/FNV 摘要、lane 直方图、首错 hex 窗口冷路，EVENT_LOG kv 事件行；NEON/SVE 两引擎校验统一走此库）；两新 TU 无 DECLARE_TEST，**用例数不变**；本机实测 NEON verify 36/36 combo 零失配（`COUNT=64 ISA=neon VERIFY=1 -n4 -t420s`，covfile 36 行 0 fail）+ stress 腿零失配（`PROFILE=stress -n4 -t30s` exit pass，档位口径 `ADAPTIVE_MEM_SDC_BLOCK_KB` 默认 64KB 块独立于 COUNT）+ INJECT 自检 4 注入 4 检出（fail 块预期 + 4×event=injection/4×event=sdc）+ zstd19 回归 pass；SVE 引擎运行期验证按用户 2026-11-25 裁定不做（本机实测 `SVE not present`，dump-cpu-info），证据 = 本仓编译门 + 研究仓 objdump 链门）——口径仍 **531 PROD / 640 q0 / 644 q-1**。**2026-11-26 neon_920 17 件回迁**（分支快照 172 件镜像去重后 main 缺失件：fmov L2 对照组 4（`ldp_stp_cpy_{p05,p06,p08}_intr_l2` + `adaptive_ldp_stp_intr_l2` 27 组合引擎）+ memory-access ma 基件 4（`ma_l2evict_{plain,2src,rev}` + `ma_src_overl2` 判别格，FP64 变体此前先行落地）+ fmov_train 3（`fmov_train_{ldr_str,ldp_stp}_l2l3` 三参考 verify 驻留对 + `fmov_train_droop` 瞬态压降激发结构）+ 写侧快检测器 3（`neon_rot_ldr_at_top_rowmajor_{strfwd,waw2str,dstr4}` 转发窗/WAW 序/写发射密度三正交面）+ `neon_rot_ldr_at_top_rowmajor_fp64_dup{2,3}` ALU 多源化对（纯标量金身）+ `barrier_after_lock_store_neon_2` 锁超时判别器 v2（BETA）；自 feat/migrate-opendcdiag-tests 逐字节回迁原位 + meson 注册，前置修复 main `dele`(102891dd) 残留 sdc_fuzzing subdir 死引用；每件单线程+全核 exit: pass、`test_ids.txt` 176 id 对注册表 176/176 在册、zstd19 回归 pass；同批落 `tests/cpu/neon_920/` 运行清单包（README+test_ids+盘点文档，不接构建））后，本机（SVE1-256，128 核）2026-11-26 实测 **744 PROD / 756 q0 / 764 q-1**（迁移前同日基线 728/739/747，+16 PROD +1 BETA；0102 主机口径待该机复测，预期 +16 PROD，以实测为准）。**2026-11-27 L2_cache 整族回迁**（WIP 分支 tests/cpu/L2_cache/ 19 族 × 128k/256k/512k 三档 = 57 件 63 id 逐字节回迁 + meson 注册，cmp 机验 57/57 一致；含 0102 病核 179 协议披露）后，本机（SVE1-256）2026-11-27 实测 **807 PROD / 819 q0 / 827 q-1**（迁移前 744/756/764，+63 精确；0102 待该机复测）。**2026-11-27 issue #874 新增 `bit41_dram_stream_arm`**（950 机 bit-41 地址通路 SDC 快速复现器：全核单缓冲 NEON 流式 RMW 4MiB/线程 + 20s 冷校验、2^41 XOR 差 BIT-41 标签；复现器口径——用户态 pass 不构成缺陷不在证据，缺陷正果由战役外部 dmesg/vmcore 监控捕获）后，本机（SVE1-256）2026-11-27 实测 **808 PROD / 820 q0 / 828 q-1**。
+> 上表为 ARM64 gcc 构建的源码全量口径（2026-11-03 merge 复核，口径为构建出的 sdcshield 二进制 `tests` section 实例机械计数）。运行时实际数量随芯片 spec 过滤，各主机带日期实测、merge 审计与推算口径说明以实测为准——完整链见[用例计数台账](docs/evidence/test-count-ledger.md)，SVE2 配套的 WHILEWR 诚实边界与 gem5 功能验证链见[SVE2 配套审计](docs/evidence/sve2-companion-objdump-audit.md)。
 
 - **BETA（`--quality=0`）**：`arm64_sdc`、`arm64_sdc_sve`、`arm_crypto`、`ist_sbaf`、`neon_add`、`neon_add_sve`、`sched_storm×4`、`sdc_fuzz_000`–`sdc_fuzz_099`（100 个 core179 复现器，2026-11-02 迁移）
 - **SKIP（`--quality=-1`）**：`eigen_svd_jacobi`、`eigen_svd_jacobi_cdouble`、`eigen_svd_jacobi_double`、`eigen_svd_jacobi_fvectors`、`eigen_svd_jacobi_sve`、`eigen_svd_jacobi_cdouble_sve`、`eigen_svd_jacobi_double_sve`、`eigen_svd_jacobi_fvectors_sve`、`eigen_svd_jacobi_sve2`、`eigen_svd_jacobi_cdouble_sve2`、`eigen_svd_jacobi_double_sve2`、`eigen_svd_jacobi_fvectors_sve2`
@@ -479,75 +496,9 @@ for i in 0 1 2; do SANDSTONE_STRATEGY_INDEX=$i ./builddir/sdcshield -e memcpy_re
 
 **两个易错点**：① 必须带测试 ID 前缀——框架以 `<测试ID>.<参数名>` 为查找键（`framework/test_knobs.cpp`），裸 `-O mdim=4096` 会被**静默忽略**并回退默认值（`-v` 可核对实际生效值）；② 越界行为按测试分两种：openblas/sleef/eigen SVE 族**告警并 clamp**（非致命），`isal_igzip.level`、`pocketfft_fft.n` 等仍 **fail-loudly**（静默 clamp 会跑出操作员没要的 match-finder 相位）。
 
-当前支持 knob 的测试全集（越界行为：标注 clamp 的为告警取整/钳制，其余 fail-loudly）：
+当前支持 knob 的测试全集（越界行为：标注 clamp 的为告警取整/钳制，其余 fail-loudly）见 [docs/test-knobs.md](docs/test-knobs.md)——仍无 knob 的测试（`isal_crc*`×10 等）参数为编译期常量，其参数审查记录已随 31f6a99e 清理出库（git 历史 `31f6a99e^` 可取回）。
 
-| 测试 | 参数 | 合法域 | 默认 | 作用（档位→压力域） |
-|---|---|---|---|---|
-| `openblas_{d,s,z,c}gemm` | `.mdim` | 16..16384（越界告警并 clamp） | **内存自适应**（[128,8192]，85% 物理内存预算） | 矩阵尺寸：64→L1 / 256→L2 / 1024→L3 / 2048+→DRAM |
-| `openblas_{d,s,z,c}gemm` | `.transab` | 0..3 | 0 | NN/NT/TN/TT（OpenBLAS 不同 packing 例程） |
-| `openblas_{d,s,z,c}gemm` | `.beta_permille` | 0..10⁶ | 0 | β=P/1000；β≠0 命中 C 读改写路径 |
-| `openblas_lu` | `.n` | 16..16384（clamp） | 内存自适应（[128,8192]） | LU 分解矩阵尺寸（64→32KB … 2048→32MB） |
-| `sleef_neon` / `sleef_sve` | `.nelems` | 128..67108864（4 的倍数，非倍数告警取整） | 内存自适应 | 每函数族元素数（工作集 128KB→GB 级） |
-| `pocketfft_fft` | `.n` | 512/1024/2048/4096/8192/16384（pow2）/ 4099 / **8191**（质数→Bluestein）/ 6144 / 10000（白名单外 fail-loudly） | 4096 | FFT 点数与因数结构（pow2=radix-4/2，4099/8191=Bluestein 质数） |
-| `isal_igzip` | `.level` | 0..3（fail-loudly） | 1 | deflate 级别（不同匹配查找器；2/3 有独立 level_buf） |
-| `zstd` / `zstd_aaa` | `.level` / `.maxbuffersize` | 1..22 / 4096.. | 按变体 | 压缩级别 / 每迭代缓冲上限 |
-| `zstd1` / `zstd19` | `.maxbuffersize` | 4096.. | 按变体 | 每迭代缓冲上限（level 固定 1 / 19，无 level knob） |
-| `zlib*`（NEON 家族） | `.level` / `.maxbuffersize` | 1..9 / 按变体 | 按变体 | zlib 压缩级别 / 缓冲上限（`zfuzz` 为随机 level 的 fuzz 往返、无 knob） |
-| `eigen_gemm_*`（NEON 家族，含 `_dump` 变体；`eigen_gemm_double_ab_split` 例外——该用例未注册任何 knob，显式 `-O …mdim` 会被静默忽略） | `.mdim` | 16..4096（float 变体 8192；clamp） | 内存自适应 | 矩阵维度（覆盖自适应选择） |
-| `eigen_gemm_double_max_arm` | `.mdim` | 1024..4096（clamp） | **按内存×时间联合自适应** | SVE GEMM 逐档变体的矩阵维度 |
-| `eigen_svd_cdouble_sve` | `.mdim` | 300..6000（clamp） | **按内存×时间联合自适应** | 强制矩阵维度（预期内存警告目前覆盖 SVD 模板族，本用例显式路径暂无警告——T11b 将统一路由） |
-| `eigen_svd{,_double,_double2,_fvectors}_sve` | `.mdim` | 64..2048（clamp） | **按内存×时间联合自适应** | SVE BDCSVD 系方阵维度（镜像各 NEON 原用例联合层参数口径） |
-| `eigen_svd_jacobi{,_double,_fvectors,_cdouble}_sve` | `.mdim` | 64..2048（clamp） | **按内存×时间联合自适应** | SVE JacobiSVD 系方阵维度（SKIP 级，`--quality=-1` 显式运行） |
-| `eigen_gemm_{float,double,cdouble}_dynamic_square_sve` / `eigen_gemm_double14_sve` | `.mdim` | 16..8192（float 8192，余 4096；clamp） | **按内存×时间联合自适应** | SVE GEMM 系方阵维度（镜像各 NEON 原用例） |
-| `eigen_svd{,_double,_double2,_fvectors,_cdouble,_cdouble_noavx512}`（NEON 家族） | `.mdim` | 64..2048（clamp） | **按内存×时间联合自适应** | NEON 后端 BDCSVD 系方阵维度（`_cdouble_noavx512` 为同负载的门控变体，x86 命名沿用） |
-| `eigen_svd_jacobi{,_double,_fvectors,_cdouble}`（NEON 家族） | `.mdim` | 64..2048（clamp） | **按内存×时间联合自适应** | NEON 后端 JacobiSVD 系方阵维度（SKIP 级，`--quality=-1` 显式运行） |
-| `eigen_sparse` | `.n` | 64..8192（clamp） | 自适应 | 稀疏 Cholesky 规模 |
-| `openssl_sha` / `openssl_sha3` | `.arena_bytes` | 1MiB..4GiB（clamp） | 内存自适应 | 哈希数据竞技场字节数（SHA-2 加法链 / Keccak 置换的工作集） |
-| `openssl_sm3sm4` | `.data_size` | 1024..（自适应上限，clamp） | 自适应 | SM3/SM4 载荷尺寸 |
-| `gather*` / `gatherscatter*` | `.data_size` | 按变体 | 自适应 | gather/scatter 工作集 |
-| `random_access_sweep` | `.size_mb` / `.mode` / `.valmode` | 4..512（MiB，钳制）/ 0\|1 / 0\|1\|2（mode/valmode 域外值静默按 0 处理） | 内存自适应（60% MemAvailable÷线程，8..512MiB）/ 0 / 0 | 大 mmap 随机扫掠区大小（MiB）/ 地址模式（0=随机偏移，1=顺序）/ 值模式（0=随机，1=固定模式，2=边界特殊值） |
-| `low_load_cache_pressure{,_neon}` | `.duty_us` | 500..3000（静默钳制） | 1000 | 低占空比（5-30%）跨 die 存→远端读扫掠的窗口占空时长（µs） |
-| `ipsec_*`（46 个 NEON 变体） | `.datasize` | 1024..64MB（16 的倍数） | 1024 | 加密/解密/MAC 载荷尺寸：1024→L1 / 64KB→L2 / 1MB+→L3/DRAM |
-| `ipsec_*_sve*`（17 个 HMAC/SHA2 变体） | `.data_size`（snake_case） | 1024..1900（sha384/512 变体上限 1830；HMAC 组装缓冲上限，clamp） | 内存自适应（流数=运行时 lane 数） | 多流 HMAC 载荷尺寸 |
-| `ipsec_*_sve*`（7 个 CMAC/XCBC/GCM 变体：`*aes_cmac*` / `*xcbc*` / `*gcm*`） | `.data_size`（snake_case） | 1024..16MB（clamp，16B 对齐） | 内存自适应 | 加密/解密/MAC 载荷尺寸（单流 OpenSSL EVP 数据通路） |
-| `sve512_{f32,f64}_chain_{arm,svd}` | `.bounded` | 0\|1 | 1 | 有界/无界操作数值域（SEVI Obs.19：SDC 频率差 245×） |
-| `sve512_nt_reload_arm` | `.distance` | 1..4 | 2 | 栈重装载距离（NUMA3 VA 通路触发指令窗口） |
-| `acl_gemm_sve` | `.dim` | 64..4096（clamp） | 内存自适应 | ACL NEGEMM F32 GEMM 方阵维度 |
-| `adcx_sve` / `adcx_arm_sve` / `adox_sve` / `adox_arm_sve` / `adcx_adox_interleaved{,_arm}_sve` | `.count` | 1024..64M（clamp） | 内存自适应 | ADCX/ADOX 进位/借位链元素数 |
-| `adcxlong{,_arm}_sve` | `.count` | 4096..64M（clamp） | 内存自适应 | 长进位链元素数 |
-| `agu_stress_2src_sve` / `agu_stress_store_only_sve` | `.count` | 1024..32M（clamp） | 内存自适应 | AGU 吞吐压力（2-src ldr + 旋转 ALU / 纯 store）元素数 |
-| `arm0102_{fma_f32,kreg_logic,kreg_mask,kreg_not,kreg_select}_sve` | `.count` | 1024..64M（clamp） | 内存自适应 | ARM0102 案例复现族（3-src ldr + 旋转 FMA/逻辑/掩码/选择）元素数 |
-| `arm64_sdc_sve` | `.buffer_bytes` | 64KiB..1TiB（clamp） | 内存自适应 | CRC32/CRC64 向量扫掠工作集字节 |
-| `crt_builtins_sve` | `.count` | 4096..64M（clamp） | 内存自适应 | compiler-rt 软浮点内建（__addsf3 等）操作数对数 |
-| `gmp_bigadd_sve` | `.limbs` | 256..1M（clamp） | 内存自适应 | SVE 进位链大数加法操作数宽度（64-bit limb 数，256=2048-bit） |
-| `iex_operand_combo_sve` | `.steps` | 1024..1M（clamp） | 内存自适应 | IEX 操作码组合链步数 |
-| `operand_space_sve` | `.num_pairs` | 80..1M（clamp） | 内存自适应 | 操作数空间探针的操作数对数 |
-| `mem_disambig_alu_sve` | `.buffer_bytes` | 4096..1TiB（clamp） | 内存自适应 | 内存消歧探针的地址跨度字节 |
-| `mmu_split_tlb_sve` | `.pressure_pages` | 8192..1M（clamp） | 内存自适应 | 页色别名 TLB 压力跨度页数（4KiB/页） |
-| `ooo_dep_chain_sve` | `.chain_len` / `.rob_depth` | 4096..16M / 2048..4M（clamp） | 内存自适应 | OoO 指针追逐依赖链长 / RW-hazard 槽深（兼作长 ALU 链深） |
-| `fisttp_sve` | `.num_elements` | 1024..16M（clamp，上限随内存预算放开） | 内存自适应 | FCVTZS 截断转换元素数 |
-| `fisttp_arm`（ACL 后端） | `.num_elements` | 1024..2×10⁹（clamp，上限随内存预算放开） | 内存自适应 | FCVTZS 截断转换元素数（需 third-party/acl 构建产物） |
-| `movdq2q_sve` / `movq2dq_sve` / `movmskpspd_sve` / `neon_add_sve` | `.count` | 1024..64M（clamp） | 内存自适应 | z 寄存器↔GPR 搬运 / 符号位掩码提取 / SVE 加法的元素数 |
-| `power_virus_dit_sve` | `.scale` | 1..256（clamp） | 1 | di/t 电压瞬态病毒 burst/stall 等比缩放（保持 1:1 占空比） |
-| `mesh_upi_avx_sym` / `mesh_upi_avx512_sym` / `mesh_upi_avx512_symm_f64`（NEON/FP 变体，x86 命名沿用） | `.buffer_bytes` | 1MiB..16TiB（clamp） | 内存自适应 | mesh 互连对称压力工作集字节 |
-| `mesh_upi_sve_*`（18 个 SVE 变体） | `.buffer_bytes` | 1MiB..16TiB（clamp） | 内存自适应 | SVE mesh 变体工作集字节 |
-| `mite_sve` | `.count` | 1024..1M（非 16 倍数告警取整） | 1024 | add/eor/sub 常量链 + 谓词分支逻辑探针的缓冲元素数（诊断探针，默认固定设计几何） |
-| `movbe_sve` / `movbe_l1d_sve` / `movbe_l2_sve` | `.count` | 16384..4M（非 16 倍数告警取整） | 16384 | 字节交换往返探针缓冲元素数（l1d/l2 = L1D 命中 / L2 重载足迹变体） |
-| `movbe_slf_sweep_sve` | `.buffer_bytes` | 64KiB..256MiB（非 16 倍数告警取整） | 64KiB | 多宽度（16/32/64-bit）SLF 转发扫掠缓冲字节 |
-| `mrn_{flags,nuke,nuke_2src_alu,nuke_3src_alu,nuke_4src_alu,pairs,pairs_2src_alu,reloaded,reloaded_2src_alu,rmw,rmw_dump,rmw_fwd,rmw_l1d,rmw_diff}_sve` | `.count` | 1024..4M（`mrn_reloaded_sve` 为 256..4M；非 8 倍数告警取整） | 1024（`mrn_reloaded_sve` 256） | 内存重命名/RMW 探针族缓冲元素数（u64，CPU179 触发配方，默认固定设计几何） |
-| `mrn_nuke_dense_sve` | `.count` | 16384..4M（非 8 倍数告警取整） | 16384 | MRN 密集变体元素数 |
-| `mrn_rmw_diff_{64k,1m}_sve` | `.base_count` | 8192..4M（非 8 倍数告警取整） | 8192 | RMW 足迹差分基计数（×16 得 64KB/1MB 跨度） |
-| `mrn_rmw_nop{,1,4,8,16,64}_sve` | `.count` | 1024..4M（非 8 倍数告警取整） | 1024 | RMW 时序探针（nop 间隔变体）元素数 |
-| `neon_rot_2src_sve` / `neon_rot_store_only_sve` | `.count` | 1024..4M（clamp） | 1024 | CPU179 触发配方（2-src ldr + 旋转 ALU / 纯 store）元素数 |
-| `neon_rot_u8x16_sve` | `.buffer_bytes` | 16384..256MiB（clamp） | 16384 | 全 VL 字节 lane rotate 缓冲字节 |
-| `neon_rot_ldr_at_top*_sve`（18 个变体；同名无 `_sve` 后缀的 NEON 版无 knob） | `.slots` | 1024..1M（k3res 变体 4096..4M；clamp） | 1024（k3res 4096） | 「顶部第 3 ldr z」位置探针槽位数（CPU179 LSU 触发配方族，默认固定设计几何） |
-| `sve_rot_ldr_at_top*`（8 个变体） | `.slots` | 1024..1M（k3res 变体 4096 起；clamp） | 内存自适应 | SVE 版位置探针槽位数 |
-| `spinlock_add_neon` | `.logverif` / `.logverif_retain` / `.selftest` | 0\|1 / 0\|1 / off\|stall\|data（错值 fail-loudly） | 0 / 0 / off | 逐次验证日志开关 / 绿跑日志保留 / 部署自检注入（stall=看门狗停顿，data=数据通路） |
-| `memcpy_rewr` / `memcpy_rewr_neon` | 环境变量 `SANDSTONE_STRATEGY_INDEX` / `SANDSTONE_STRATEGY_CONF` | 0..2 / conf 路径 | — | MPSC 策略选择（env 而非 `-O` 机制） |
-
-仍无 knob 的测试（`isal_crc*`×10 等）参数为编译期常量——参数审查（`docs/research/third-party-sdc-param-critique.md`）记录的已知状态。
-
-**Eigen SVD**：`eigen_svd_cdouble` 跑在 NEON 后端；`eigen_svd_cdouble_sve` 跑在 SVE 向量后端（vendored Eigen 5.0.1 已补 `PacketXd`/`PacketXcd` double 与 complex<double> packet 全套）。Eigen packet 定宽、VLA 语言级不可编译，故全部 14 个走 Eigen 库的 SVE 用例——既有 2 个（`eigen_gemm_double_max_arm` GEMM 与 `eigen_svd_cdouble_sve` SVD）+ 2026-11-03 `feat/eigen-sve-unification` 新增 12 个（BDCSVD×4、JacobiSVD×4、GEMM×4，per-tier body 样板统一收敛于 `tests/cpu/eigen_svd/sandstone_eigen_sve_dispatch.h` dispatcher 框架）——payload 均**逐档各编一份**（128/256/512/1024 四档，独立 Eigen 命名空间 + `-msve-vector-bits=n`），dispatcher 运行时按框架 pin 后的**实际**档位函数指针分派；pin 不可用诚实 SKIP，读回不符 FAIL（`eigen_svd_bidiag_sve` 为自写 Householder 真 VLA 负载、不属此分派，已 2026-11-02 退役）。复数 SVD 的 1024 档自 2026-11-01（issue #410）启用：vendored Eigen 的 SVE 复数 `ptranspose` 原实现（memory-bridge）在 NC>N 时越界读，已改写为 scatter 形状（任意 N/NC 界内、方阵形状与原置换位级相同）；gem5-fi 四档（128/256/512/1024）同源双 kernel 实测 `SDCSHIELD_FAILS=0`，512 档 checksum 与修复前逐字节一致（位级非回归），1024 档为首次真实执行（证据链 `docs/superpowers/inventory/issue410-eigen-complex-1024/`，该目录已随 31f6a99e 清理出库，git 历史 `31f6a99e^` 可取回）。
+**Eigen SVD**：`eigen_svd_cdouble` 跑在 NEON 后端；`eigen_svd_cdouble_sve` 跑在 SVE 向量后端（vendored Eigen 5.0.1 已补 `PacketXd`/`PacketXcd` double 与 complex<double> packet 全套）。Eigen packet 定宽、VLA 语言级不可编译，故全部 14 个走 Eigen 库的 SVE 用例——既有 2 个（`eigen_gemm_double_max_arm` GEMM 与 `eigen_svd_cdouble_sve` SVD）+ 2026-11-03 `feat/eigen-sve-unification` 新增 12 个（BDCSVD×4、JacobiSVD×4、GEMM×4，per-tier body 样板统一收敛于 `tests/cpu/eigen_svd/sandstone_eigen_sve_dispatch.h` dispatcher 框架）——payload 均**逐档各编一份**（128/256/512/1024 四档，独立 Eigen 命名空间 + `-msve-vector-bits=n`），dispatcher 运行时按框架 pin 后的**实际**档位函数指针分派；pin 不可用诚实 SKIP，读回不符 FAIL（`eigen_svd_bidiag_sve` 为自写 Householder 真 VLA 负载、不属此分派，已 2026-11-02 退役）。复数 SVD 1024 档自 2026-11-01（issue #410）启用——ptranspose scatter 修复链与 gem5 证据见[Eigen 测试内幕](docs/coding/eigen-tests-internals.md)。
 
 ## 架构支持
 
@@ -557,10 +508,6 @@ for i in 0 1 2; do SANDSTONE_STRATEGY_INDEX=$i ./builddir/sdcshield -e memcpy_re
 | x86-64 | 参考架构 | Intel 原始代码路径，移植中不动 |
 
 ARM64 能力：CPU 特性检测（FP/NEON/CRC32/Crypto/SVE/SVE2）、拓扑检测（ACPI PPTT/sysfs/device tree）、SDC 检测（EDAC ECC、CRC32/CRC64）、SIMD（NEON 128 位 + 256/512 仿真）、RAS/ECC（EDAC/ACPI APEI）。
-
-## 运维入口
-
-SDC 激励/复现战役（M0–M5）的机侧运维脚本在 `scripts/sdc-excite-reproduce/`，总入口用法见上节「一键最大程度激发 SDC」。细分脚本：`status.sh` 只读巡检（9 服务 / 战役进度 / M2 事件流 / 电压频率 / SEL / 磁盘 / 告警，即 `--status`）、`start.sh` 直接启动（跳过预检与冒烟门）、`stop.sh` 停止（保留断点，即 `--stop`）。完整运维流程（9 服务、BLACK 恢复、演练排期、巡检模板）见 [运维手册](docs/sdc-excite-reproduce/operations-runbook.md)。
 
 ## 延伸
 
