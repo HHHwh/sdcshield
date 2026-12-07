@@ -80,52 +80,15 @@ PKG_CONFIG_PATH=./third-party/eigen5 meson setup builddir --buildtype=release
                                                #               = 迁移 111 (arm0102_* 基础 10 项 2026-11-03 退册) +
                                                #               arm_add 7 + _neon 14 + cache 新 9 PROD;
                                                #               eigen SVE 12 新/退役 1 + SVE2 配套 14 全
-                                               #               ARM64_REQUIRES_SVE/SVE2 门控, 净变化 0)
-                                               #   PR #814 merge 后（L3_cache_920 统一目录 30 件 + 退役重复件
-                                               #               与 4 件 FP64 复制体）：firestorm no-SVE 本机 2026-11-18
-                                               #               实测 519 PROD / 628 q0 / 632 q-1（链见 README）；
-                                               #               +fmov_train 对 2（11-18 晚，跨堆 FMOV 消费链
-                                               #               独立验证对）→ 0102 主机实测 522/631/635；
-                                               #   +fmov_train_gdroop 四件（11-23，全核同步全局 droop 激发
-                                               #               四件套：asm ldr_str/ldp_stp 孪生 + intrinsics
-                                               #               受控编码判别对，研究仓逐字节回迁）→ 0102 主机
-                                               #               2026-11-23 实测 521/630/634（回迁前当日基线
-                                               #               517/626/630，与 11-18 522 间 main 退役/新增
-                                               #               推算链不可精确拼接，以实测为准）。
-                                               #   +fmov 目录 10 件（11-25，346 套件
-                                               #               SIMDFPLoadStoreMemLoopCpy 谱系 LDP/STP
-                                               #               拷贝探针族：P05 乒乓轮换 ALU / P06 5a_a5
-                                               #               数据面 / P08 纯拷贝基线 / P13 双源 EXT
-                                               #               × asm/intr 判别对 + adaptive_ldp_stp
-                                               #               双引擎 54/27 组合，研究仓逐字节回迁）
-                                               #               → 0102 主机 2026-11-25 实测 531/640/644。
-                                               #   +neon_920 17 件（11-26，分支快照 172 件去重后
-                                               #               main 缺失件：fmov L2 对照 4 + ma 基件 4 +
-                                               #               fmov_train droop/L2L3 3 + 写侧快检测器 3 +
-                                               #               fp64_dup2/3 2 + barrier v2（BETA）1，
-                                               #               逐字节回迁原位+注册；另前置修复 dele
-                                               #               (102891dd) 残留 sdc_fuzzing subdir 死引用）
-                                               #               → 本机（SVE1-256）2026-11-26 实测
-                                               #               744/756/764（迁移前基线 728/739/747；
-                                               #               0102 口径待该机复测）。
-                                               #   +L2_cache 整族 57 件 63 id（11-27，19 族 ×
-                                               #               128k/256k/512k L2 驻留扩展族逐字节
-                                               #               回迁+注册；恒等直通 9 + 1a 波 24 +
-                                               #               GPS 族 6 + k 系 24 id；0102 病核 179
-                                               #               协议随件头注）→ 本机（SVE1-256）
-                                               #               2026-11-27 实测 807/819/827（迁移前
-                                               #               744/756/764，+63 精确；0102 待复测）。
-                                               #   +bit41_dram_stream_arm（11-27，issue #874：
-                                               #               950 机 bit-41 地址通路 SDC 复现器，
-                                               #               全核流式 RMW 4MiB/线程 + 冷校验）
-                                               #               → 本机（SVE1-256）2026-11-27 实测
-                                               #               808/820/828。
-                                               #   +0105 突变族 6 件（12-03，ARMv8.2-A 鲲鹏
-                                               #               920/泰山 v110 突变：LSU 转发/伪共享
-                                               #               +LSE/跨簇 seqlock、NEON v8.2 ISA/
-                                               #               亚正规 FTZ/长窗耦合）→ firestorm
-                                               #               no-SVE 本机 2026-12-03 实测
-                                               #               624/634/638（前基线 618/628/632）。
+                                               #               ARM64_REQUIRES_SVE/SVE2 门控, 净变化 0);
+                                               #               PR #814 已并入 L3_cache_920 统一目录 + FP64/L3 家族
+                                               #               + 退役重复件（firestorm no-SVE 2026-11-18 实测 521/630/634，链见 README；
+                                               #               main 侧本文件另记 519/628/632，两处本就不一致，此处照录并如实标注以 README 为准）。
+                                               #               本 merge（PR #625 onto #814）新增 625 侧非门控 PROD
+                                               #               memcpy_l2_cache_size_neon_fp64（+1 净增；neon_rot_ldr_at_top_rowmajor_fp64_dump
+                                               #               系 625/814 双方独立新增的 add/add 冲突，采纳 625 更完整版——标量 d-register
+                                               #               golden #373 + 非 aarch64 占位诚实 + 分配失败 log_skip + dump 失败 log_error，
+                                               #               不重复计数）。本机（no-SVE 920 0xd01）实测 525 PROD / 634 q0 / 638 q-1
                                                # full dated chain: README「测试用例与检测能力」
 ./builddir/sdcshield -e zstd19 -t 5000        # one test, 5 s, all CPUs
 ./builddir/sdcshield -e zstd19 -t 5000 -n 1   # single-threaded (deterministic)
