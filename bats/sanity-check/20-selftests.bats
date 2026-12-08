@@ -918,6 +918,36 @@ test_random() {
     fi
 }
 
+@test "ARM AES fresh seed, worker diversity and snapshot replay" {
+    [[ $(uname -m) = aarch64 && $SANDSTONE_DEVICE_TYPE = CPU ]] || skip "requires AArch64 CPU"
+    grep -qw aes /proc/cpuinfo || skip "requires AES instructions"
+    (( MAX_PROC >= 2 )) || skip "requires two workers"
+
+    local seedfile="$BATS_TEST_TMPDIR/aes-seed"
+    # The first byte selects AES. The remaining 16 seed bytes become the prefix.
+    printf '\x02\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f' > "$seedfile"
+    local -A yamldump
+    local key=/tests/0/state/seed key0=/tests/0/threads/0/messages/0/text key1=/tests/0/threads/1/messages/0/text
+    sandstone_selftest -n 2 -e selftest_logs_random -s "$seedfile"
+    (( status == 0 ))
+    test_yaml_regexp "$key" 'AES:000102030405060708090a0b0c0d0e0f[0-9a-f]{32}01'
+    local saved=${yamldump[$key]} row0=${yamldump[$key0]} row1=${yamldump[$key1]}
+    local first0=${row0#I> } first1=${row1#I> }
+    [[ ${first0%% *} != "${first1%% *}" ]]
+
+    sandstone_selftest -n 2 -e selftest_logs_random -s "$saved"
+    (( status == 0 ))
+    test_yaml_expr "$key0" = "$row0"
+    test_yaml_expr "$key1" = "$row1"
+
+    local legacy=AES:16161616161616161616161616161616fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0
+    sandstone_selftest -n 2 -e selftest_logs_random -s "$legacy"
+    (( status == 0 ))
+    test_yaml_expr "$key" = "$legacy"
+    test_yaml_regexp "$key0" 'I> 2054890730 .*'
+    test_yaml_regexp "$key1" 'I> 2054890730 .*'
+}
+
 @test "selftest_logs_random_aes" {
     run $SANDSTONE -s list
     if ! [[ "$output" = *'  AES'* ]]; then

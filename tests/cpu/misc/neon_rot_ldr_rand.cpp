@@ -38,13 +38,8 @@
  * hardware-looking data miscompare.
  *
  * The address-randomization RNG is seeded from the framework RNG (random64())
- * at init, so the layout is reproducible under a fixed -s seed. Note that the
- * per-thread run-time stream would NOT be a safe seed source: under the
- * AESSequence engine the generic seedThread() XORs the mixin into both AES
- * state words, so AESE's AddRoundKey cancels it on the first output and every
- * thread's first random64() is identical. Carving happens once at init, on
- * the single init-side stream, precisely to avoid that and to make the layout
- * independent of thread scheduling.
+ * at init, so the layout is reproducible under a fixed -s seed. Carving
+ * once on the init thread keeps it independent of worker scheduling.
  *
  * If mmap cannot provide the requested block, the test falls back to an
  * aligned_alloc block just large enough for the disjoint layout (reduced

@@ -437,47 +437,23 @@ __uint128_t EngineWrapper<aes_engine>::generate128(thread_rng *generator)
 #pragma GCC pop_options
 
 #elif defined(__aarch64__)
-/*
- * ARM equivalent of the x86 aes_engine. Uses the AArch64 NEON AES
- * instructions (AESE + AESMC) instead of the Intel AESENC intrinsic.
- *
- * NOTE: AESE(data, key) is NOT the AESENC(data, key) counterpart —
- * ARM AESE folds the round key in BEFORE SubBytes
- * (AESE = ShiftRows(SubBytes(data ^ key))), while x86 AESENC applies it
- * AFTER (MixColumns(ShiftRows(SubBytes(data))) ^ key).  With this
- * engine's state[1] = ~state[0] construction that placement matters:
- * the zeroth round input is pattern ^ ~pattern = 0xff..f, so the FIRST
- * AESE+AESMC output is the CONSTANT 0x1616..16 regardless of seed
- * (adversarial review 2026-11-25, exposed quantitatively by
- * adaptive_mem_sdc's weighted footprint tier draw).  The constructor
- * therefore advances the engine once and consumes the degenerate
- * output: every value returned through the public interface is
- * seed-dependent, and the visible stream is bit-identical to what this
- * engine always produced from its second draw on.  sdcshield is an
- * ARM64-only fork, so the streams are not kept portable to the x86
- * AESENC twin (user ruling 2026-11-25).
- *
- * The +crypto target attribute enables the AES instructions for just
- * this engine on a generic AArch64 build (mirroring x86's
- * #pragma GCC target("aes")).
- */
+// AESE folds in the key before the nonlinear AES round, unlike x86 AESENC.
 #pragma GCC push_options
 #pragma GCC target("+crypto")
 struct aes_engine
 {
     uint8x16_t state[2];
+#if defined(__clang__)
+    __attribute__((target("+crypto")))
+#endif
     aes_engine(const uint32_t &sseq)
     {
         uint8x16_t pattern = vld1q_u8(reinterpret_cast<const uint8_t *>(&sseq));
+        // With F the unkeyed AES round, the first draw is F(F(pattern)).
+        // Both the logged prefix and that full draw retain all 128 seed bits.
+        uint8x16_t mixed = vaesmcq_u8(vaeseq_u8(pattern, vdupq_n_u8(0)));
         state[0] = pattern;
-        state[1] = veorq_u8(pattern, vdupq_n_u8(0xff));
-        // state[1] = ~state[0] makes the zeroth round input
-        // pattern ^ ~pattern = 0xff..f, whose AESE+AESMC output is the
-        // seed-INdependent constant 0x1616..16 (see the block comment).
-        // Advance once at construction and consume the degenerate value:
-        // the public stream then starts at the round that has always been
-        // seed-dependent, bit-identical to the old engine's second draw.
-        generateM128();
+        state[1] = veorq_u8(pattern, mixed);
     }
 
 #if defined(__clang__)
@@ -549,6 +525,48 @@ __uint128_t EngineWrapper<aes_engine>::generate128(thread_rng *generator)
     uint64_t h = vgetq_lane_u64(vreinterpretq_u64_u8(r), 1);
     return l | (__uint128_t(h) << 64);
 }
+
+// A trailing version byte keeps the whole AES: token hexadecimal for log
+// collectors. Historical snapshots contain only the 32 bytes of AES state.
+struct ArmAesEngineWrapper : EngineWrapper<aes_engine>
+{
+    using EngineWrapper::EngineWrapper;
+    bool legacy_thread_seed = false;
+
+    std::string globalState() override
+    {
+        auto state = EngineWrapper::globalState();
+        if (!legacy_thread_seed)
+            state += "01";
+        return state;
+    }
+
+    void reloadGlobalState(const char *argument) override
+    {
+        std::string_view state(argument);
+        constexpr size_t state_digits = 2 * sizeof(aes_engine::state);
+        legacy_thread_seed = state.size() <= state_digits;
+        if (!legacy_thread_seed && state.substr(state_digits) != "01") {
+            fprintf(stderr, "%s: unknown ARM AES seed format\n", program_invocation_name);
+            exit(EX_USAGE);
+        }
+        EngineWrapper::reloadGlobalState(argument);
+    }
+
+    void seedThread(thread_rng *buffer, uint32_t mixin) override
+    {
+        if (legacy_thread_seed) {
+            EngineWrapper::seedThread(buffer, mixin);
+            return;
+        }
+
+        // Mixing both halves cancels the worker ID at the first AESE.
+        const auto &global = globalEngine();
+        uint8x16_t mask = vreinterpretq_u8_u32(vdupq_n_u32(mixin));
+        buffer->m128[0] = global.state[0];
+        buffer->m128[1] = veorq_u8(global.state[1], mask);
+    }
+};
 #endif // __x86_64__ / __aarch64__
 
 template struct EngineWrapper<aes_engine>;
@@ -694,7 +712,9 @@ void random_init_global(const char *seed_from_user)
         sApp->random_engine.reset(new EngineWrapper<constant_value_engine>(engine_type));
         break;
     case AESSequence:
-#ifdef RANDOM_HAS_AES
+#if defined(__aarch64__)
+        sApp->random_engine.reset(new ArmAesEngineWrapper(engine_type));
+#elif defined(RANDOM_HAS_AES)
         sApp->random_engine.reset(new EngineWrapper<aes_engine>(engine_type));
 #else
         assert("Impossible condition: shouldn't have reached here");

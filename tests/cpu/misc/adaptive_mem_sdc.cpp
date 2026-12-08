@@ -1179,10 +1179,7 @@ static int pick_count(int isa)
                     pin);
     }
     if (pick_kb < 0) {
-        /* framework RNG: -s-seed reproducible.  The first draw is
-         * seed-dependent since the framework AES engine's construction
-         * consumes its own degenerate zeroth output (random.cpp,
-         * 2026-11-25) — no test-side burn needed. */
+        // Draw the footprint tier from the replayable global RNG.
         uint64_t r = 0;
         memset_random(&r, sizeof(r));
         unsigned pct = (unsigned)(r % 100);

@@ -83,6 +83,8 @@ bash scripts/run/sdc_detect.sh
 3. **停止方式**：Ctrl-C 干净停止（当前测试跑完边界即停，日志完整落盘，`exit: interrupted`）。
 4. **检出后的定位**：`bash scripts/run/run_sdc_campaign.sh`（24h 战役，自动失败分类 + 可复现嫌疑自动逐核二分定位）。
 
+ARM64 重放 AES 日志时，将完整的 `AES:…` 传给 `-s`。新日志含 66 位十六进制数，末尾的 `01` 标记 worker 派生版本。当前版本也支持旧日志的 64 位格式。
+
 ## 一键最大程度激发 SDC（7×24 战役总入口）
 
 ```bash
