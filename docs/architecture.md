@@ -207,6 +207,15 @@ per-arch: x86 `_mm_aesenc_si128`, aarch64 `vaesmcq_u8(vaeseq_u8(...))` via
 framework **overrides libc seeding functions** (`framework/random.cpp:850-952`
 `extern "C"` block — `srand` aborts, etc.).
 
+On AArch64, a freshly seeded AES engine stores the 128-bit input as its
+first state block. For an input `P` and the unkeyed AES round `F`, its round
+key is `P XOR F(P)`. Only the derived worker key incorporates the topology
+mixin, so distinct mixins give distinct first 128-bit outputs from the same
+snapshot. New `AES:` snapshots append the hex byte `01` after the two state
+blocks (66 hex digits total). The current binary replays historical 64-digit
+snapshots with their original worker derivation. Use this version or newer
+to replay the new format.
+
 Threads spawned by test code with a raw `std::thread` never run the
 framework's init paths; their `thread_num` TLS is zero-initialized to 0,
 which used to alias worker 0's slot (`rngs[1]`) — a data race when several
