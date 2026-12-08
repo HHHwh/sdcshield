@@ -254,7 +254,7 @@ sp-tag            containerfile-sha  rpm-pin-sha    image-digest                
 - 15 串行 → -P4,墙上时间 ~1/4。`--jobs` 可按机器调(192 核箱内存够可给 6)。
 
 **杠杆 4:--since 增量(按 git diff 选 SP)**
-- `git diff --name-only <ref>..HEAD`:若只动 `tests/cpu/zstd*` → 大多数 SP 都受影响(源码共享);若动 `framework/compat/cpp23_polyfill.h` → 只 22.03/20.03 受影响(24.03 不注入)。
+- `git diff --name-only <ref>..HEAD`:若只动 `tests/cpu/codecs/zstd*` → 大多数 SP 都受影响(源码共享);若动 `framework/compat/cpp23_polyfill.h` → 只 22.03/20.03 受影响(24.03 不注入)。
 - 叠加杠杆 2 的哈希 skip,双重过滤。
 
 **杠杆 5:smoke / full 两档**
@@ -527,7 +527,7 @@ gh release download build-20260920-abc12345 -D ./rel  # 取回 tarball
 |---|---|---|
 | `string::contains`→`.find()`(3 处) | 并进 `framework/compat/`:polyfill 头里加 `#define contains find`(粗)或 compat `<string>` shim | `framework/compat/` |
 | `udf #0x1234`→`.inst 0x00001234` | 源码 `#ifdef OPENEULER_20_03` 走 `.inst` 分支(additive,合规) | `framework/selftest.cpp` |
-| ACL 子集置空(sed 改 meson.build) | 改成 meson option `-Denable_acl=auto`(无 ACL 库时空集) | `tests/cpu/arithmetic_arm/meson.build` |
+| ACL 子集置空(sed 改 meson.build) | 改成 meson option `-Denable_acl=auto`(无 ACL 库时空集) | `tests/cpu/execution/integer/arm/meson.build` |
 
 收敛后:`container-build.sh` 不再 `perl -pi -e` 改源码行,只剩 `CXXFLAGS_EXTRA` 注入 polyfill 头 + 版本宏。这是 15 路构建可维护性的地基。
 

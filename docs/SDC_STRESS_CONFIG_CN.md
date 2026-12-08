@@ -179,7 +179,7 @@ arena 越大，golden/被测元素的随机落点跨度越大（覆盖更多 cac
 兼容旧变量 `SDC_MESH_BUFFER_BYTES`（直接指定字节）。
 注：代码 clamp 实为 `1<<20 .. 1<<44`（16 TiB），原表 4TiB 为笔误。
 
-### NEON mesh FP（tests/cpu/mesh：mesh_upi_avx_sym / mesh_upi_avx512_sym / mesh_upi_avx512_symm_f64）
+### NEON mesh FP（tests/cpu/memory/interconnect：mesh_upi_avx_sym / mesh_upi_avx512_sym / mesh_upi_avx512_symm_f64）
 | knob | 含义 | 范围 | 缺省 |
 |---|---|---|---|
 | `buffer_bytes` | 共享缓冲目标字节 | 1MiB~16TiB | 四源安全预算(90% 口径) ÷ (2×线程×slice)，clamp [64MiB, 1GiB] |
@@ -272,7 +272,7 @@ knob/env 可申请更大足迹（其超时语义见 #357）。quick 模式 16 Mi
 | `n` | FFT 长度（白名单：512..16384 pow2、4099/8191 Bluestein、6144/10000 混合基数） | 白名单 | 4096 |
 
 ### 原生支持（无需改造，已有 runtime 旋钮）
-- `mesh`（tests/cpu/mesh NEON 家族）：`SDC_MESH_BUFFER_BYTES`
+- `mesh`（tests/cpu/memory/interconnect NEON 家族）：`SDC_MESH_BUFFER_BYTES`
 
 ## 7. 调整建议
 
@@ -319,7 +319,7 @@ static int mytest_dim(struct test *test)
 | 缓存几何探针 | mem/l2c_cross_cache_line_sve、lsu_store_forward_sve、partial_store_forwarding_sve | 探测窗口 = 2×L2/128B 转发窗等缓存几何，运行时自适应或按设计固定 |
 | 算法白名单 | pocketfft 的 n | FFT 长度白名单是算法谱系（pow2/Bluestein/混合基数），不适用区间 clamp 模型 |
 | 操作数位宽 | arithmetic/gmp_bignum_sve、bigint_mulx_sve | 512-bit 乘法器语义位宽即测试名（memory 极小无压力意义） |
-| x86 参考架构 | tests/cpu/fma、vector、mesh（AVX512/AVX2/SSE） | 仓库规则：x86-64 参考架构不动 |
+| x86 参考架构 | tests/cpu/execution/fma、vector、mesh（AVX512/AVX2/SSE） | 仓库规则：x86-64 参考架构不动 |
 
 ## 10. 多环境验证记录（2026-10-15，Kunpeng 920 / 64C / 376GB）
 

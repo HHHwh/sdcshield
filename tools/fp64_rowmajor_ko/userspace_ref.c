@@ -1,7 +1,7 @@
 /*
  * userspace_ref.c — 验证参考实现 (oracle)
  *
- * 骨架来自框架测试 tests/cpu/misc/neon_rot_ldr_at_top_rowmajor 的用户态 C
+ * 骨架来自框架测试 tests/cpu/memory/rotation/neon_rot_ldr_at_top_rowmajor 的用户态 C
  * 转换 (fp64 算术映射 fadd/fsub/fmul/fmaxnm 为**新写**, 仓库中无 *_fp64*
  * 族父文件), 保留 NEON 单寄存器访存路径:
  *     load_vec:  "ldr %q0, [%1]"   (ldr qN, [addr], 16B)

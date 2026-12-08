@@ -6,7 +6,7 @@
  * @test @b agu_stress_store_only_sve
  * @parblock
  * SVE port of agu_stress_store_only (source: missing_testcases_20261009/
- * tests/cpu/misc/agu_stress_store_only.cpp).
+ * tests/cpu/memory/forwarding/agu_stress_store_only.cpp).
  *
  * Store-only probe: the 2-source load + rotating data-ALU is retained
  * but the result is stored TWICE with NO reload in between

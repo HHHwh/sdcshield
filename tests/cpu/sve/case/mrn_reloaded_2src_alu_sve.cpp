@@ -6,7 +6,7 @@
  * @test @b mrn_reloaded_2src_alu_sve
  * @parblock
  * SVE port of mrn_reloaded_2src_alu (source: missing_testcases_20261009/
- * tests/cpu/misc/mrn_reloaded_2src_alu.cpp).
+ * tests/cpu/memory/forwarding/mrn/mrn_reloaded_2src_alu.cpp).
  *
  * qword-segment-only variant of the mrn_reloaded lineage: 2-source load
  * + rotating {+,-,^,&} ALU, then svst1(res -> temp) immediately followed

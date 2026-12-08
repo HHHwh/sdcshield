@@ -74,7 +74,7 @@ builddir/sdcshield --quality=-1 -e kernel_sched_qspin_repro -n 2 -t 3s \
 
 ### 1. 两种 qspinlock 的确认循环阻塞了正常进度（优先级最高）
 
-[qspinlock_coherence_common.h](../../tests/cpu/vmcore_repro/qspinlock_coherence_common.h) 第 314–351、389–409、807–831 行。持锁者在临界区增加 epoch，释放锁时只清 locked 字节。pending 等待者本应在这个字节变为零时接手。一旦进入一秒确认窗，它只看 epoch；即使持锁者已经释放，只有它接手后才能产生的下一次 epoch 仍不会出现。这解释了两臂实验中锁已释放却报超时的原始锁字。
+[qspinlock_coherence_common.h](../../tests/cpu/platform/vmcore_repro/qspinlock_coherence_common.h) 第 314–351、389–409、807–831 行。持锁者在临界区增加 epoch，释放锁时只清 locked 字节。pending 等待者本应在这个字节变为零时接手。一旦进入一秒确认窗，它只看 epoch；即使持锁者已经释放，只有它接手后才能产生的下一次 epoch 仍不会出现。这解释了两臂实验中锁已释放却报超时的原始锁字。
 
 - 在确认期间复查当前阶段的实际等待条件。pending 看 locked，队头看 locked/pending，MCS waiter 看本节点交棒；条件满足立即回原状态机。监控读写采用一致的原子访问方式。保留当次锁字、阶段、epoch 和前后两次观测。
 - 两个相邻的时序问题来自静态分析。第 429 行在发布队尾之前读取 arrival_epoch；此时被抢占即可积累任意历史进度，后继入队造成 tail 变化又是正常现象，第 476–492 行可据此误报孤儿。第 556 行等待 next 使用整次获锁的起点，允许先前排队消耗掉后继发布 next 的全部期限。应以实际入队后的进度与本阶段的起点判定，不能仅依据墙钟间隔将停顿归因为写丢失。
@@ -88,7 +88,7 @@ builddir/sdcshield --quality=-1 -e kernel_sched_qspin_repro -n 2 -t 3s \
 
 ### 3. 模拟 rq 的层级别名、零遍历与收尾盲区
 
-[sched_rq_curr_coherence.cpp](../../tests/cpu/vmcore_repro/sched_rq_curr_coherence.cpp) 第 246–337、438–458、555–605、738–767 行。所有任务绑定同一 rq 内的同一套 cfs。健康负载中，两任务一比较叶指针就相等，find_matching_se 的父链上行次数为零。检查只要求指针落在范围内、magic 和 owner 正确，实验中的错层别名满足全部检查。最后一次入队后若带有错误的 se->on_rq，退出时也可能再无热检查机会，cleanup 只看 curr 的部分字段和计数。
+[sched_rq_curr_coherence.cpp](../../tests/cpu/platform/vmcore_repro/sched_rq_curr_coherence.cpp) 第 246–337、438–458、555–605、738–767 行。所有任务绑定同一 rq 内的同一套 cfs。健康负载中，两任务一比较叶指针就相等，find_matching_se 的父链上行次数为零。检查只要求指针落在范围内、magic 和 owner 正确，实验中的错层别名满足全部检查。最后一次入队后若带有错误的 se->on_rq，退出时也可能再无热检查机会，cleanup 只看 curr 的部分字段和计数。
 
 - 分别验证每层精确目标、level/depth、父子关系与末级空指针。增加同 rq 不同叶组、共享中层或仅共享根的布局。记录实际走过 0、1、2 层的次数；一个线程模式也要安排两个非 idle 实体共存，再调用匹配路径。
 - join 后逐槽核对 curr、活动队列、睡眠/认领状态和唯一归属。先验 head、tail、count 与精确对象起点，再访问成员。当前第 456 行把已判坏的 next 传给会读其字段的 dump，第 758 行在错误消息中再次解引用可疑 cur；应优先保留原指针与队列槽位。
@@ -96,13 +96,13 @@ builddir/sdcshield --quality=-1 -e kernel_sched_qspin_repro -n 2 -t 3s \
 
 ### 4. CFS 树的局部正确不足以证明全局顺序
 
-[cfs_rbtree_list_coherence.cpp](../../tests/cpu/vmcore_repro/cfs_rbtree_list_coherence.cpp) 第 645–750、810–829、1098–1130 行。检查器会确认根为黑、红红冲突和各叶黑高，却没有要求每个非根节点的颜色只能为 0/1。另一个静态反例是根键 10，左子键 5，其右孩子的键从 8 变到 11。两条直接父子边仍有序，整树的最小值也可保持不变，但 11 已越过祖先 10。用与左子树形状相同的右子树即可同时保持黑高。node_id 仅作排序平局裁决，其不可变值也没有和池内索引对账。cleanup 检查总数和根的空性，没有再次遍历最后的树和链表。
+[cfs_rbtree_list_coherence.cpp](../../tests/cpu/platform/vmcore_repro/cfs_rbtree_list_coherence.cpp) 第 645–750、810–829、1098–1130 行。检查器会确认根为黑、红红冲突和各叶黑高，却没有要求每个非根节点的颜色只能为 0/1。另一个静态反例是根键 10，左子键 5，其右孩子的键从 8 变到 11。两条直接父子边仍有序，整树的最小值也可保持不变，但 11 已越过祖先 10。用与左子树形状相同的右子树即可同时保持黑高。node_id 仅作排序平局裁决，其不可变值也没有和池内索引对账。cleanup 检查总数和根的空性，没有再次遍历最后的树和链表。
 
 建议热验证明确拒绝非法颜色，以中序严格递增或祖先上下界验证完整的 (vruntime,node_id) 顺序；用物理槽位重建 node_id。join 后逐 rq 复用无副作用或独立标记的结构检查，再按全池位图核对每个节点恰好出现一次。对于仍在合法排序区间内的 vruntime 丢更新，要用独立记录的增量做精确比较，结构检查无法单独给出预期数值。验收分别注入非法颜色、越过祖先但不越过父节点的键、保持排序的丢增量，以及最后一轮校验后的断链。
 
 ### 5. 内核用例的跨 NUMA 路径、数据对账与停顿归因
 
-[框架入口](../../framework/sandstone_run.cpp) 第 1483–1491、1580 行；[kernel_sched_qspin_repro.cpp](../../tests/cpu/vmcore_repro/kernel_sched_qspin_repro.cpp) 第 192–210、246–277、357–366、388–435、437–523、529–560 行。
+[框架入口](../../framework/sandstone_run.cpp) 第 1483–1491、1580 行；[kernel_sched_qspin_repro.cpp](../../tests/cpu/platform/vmcore_repro/kernel_sched_qspin_repro.cpp) 第 192–210、246–277、357–366、388–435、437–523、529–560 行。
 
 - 用当前测试 slice 选中的逻辑 CPU 和实际 NUMA 节点构造候选集。从不同节点选目的 CPU，分别记录请求数、成功次数和执行 CPU 观测到的跨节点次数。双节点验证要求观测到实际迁移；只有一个可选 CPU 时仍可运行本地 futex 等路径，应明确披露迁移覆盖为零。
 - 分片 checksum 与 seq 来自同一次更新，旧的合法二元组也能通过检查。另存每个 worker 对每个 shard 的成功提交数，收尾逐 shard 与 seq 精确比较，保留现有热校验。要求丢一次更新、重放旧二元组都能被定位到具体 shard。

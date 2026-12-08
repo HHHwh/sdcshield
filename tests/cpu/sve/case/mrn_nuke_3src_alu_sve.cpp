@@ -6,7 +6,7 @@
  * @test @b mrn_nuke_3src_alu_sve
  * @parblock
  * SVE port of mrn_nuke_3src_alu (source: missing_testcases_20261009/
- * tests/cpu/misc/mrn_nuke_3src_alu.cpp).
+ * tests/cpu/memory/forwarding/mrn/mrn_nuke_3src_alu.cpp).
  *
  * Dependency-chain depth axis of the mrn_nuke_2src_alu probe: 3-source
  * load + data-ALU with 2-hop chains, feeding the same svst1 -> ldr z ->

@@ -5,7 +5,7 @@
  *
  * @test @b sve_rot_ldr_at_top_rowmajor_k5inter_rand
  * @parblock
- * SVE VLA port of tests/cpu/misc/
+ * SVE VLA port of tests/cpu/memory/rotation/
  * neon_rot_ldr_at_top_rowmajor_k5inter_rand.cpp — interleaved-layout
  * NATURAL-data control for the K5 cell (2026-09-13).
  *

@@ -5,7 +5,7 @@
  *
  * @test @b sve_rot_ldr_at_top_rowmajor_k3res
  * @parblock
- * SVE VLA port of tests/cpu/misc/
+ * SVE VLA port of tests/cpu/memory/rotation/
  * neon_rot_ldr_at_top_rowmajor_k3res.cpp — K3 residency cell:
  * enlarged-footprint variant (2026-09-13 campaign
  * docs/CORE179_READPATH_LOCALIZATION_CAMPAIGN_20260913.md §5 K3 axis).

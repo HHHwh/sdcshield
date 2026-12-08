@@ -6,7 +6,7 @@
  * @test @b neon_rot_store_only_sve
  * @parblock
  * SVE port of neon_rot_store_only (source: missing_testcases_20261009/
- * tests/cpu/misc/neon_rot_store_only.cpp).
+ * tests/cpu/memory/rotation/neon_rot_store_only.cpp).
  *
  * Reload-necessity probe on the vector datapath: the neon_rot_2src
  * trigger recipe (asm-guaranteed ldr z source loads + rotating

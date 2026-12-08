@@ -5,7 +5,7 @@
  *
  * @test @b sve_rot_ldr_at_top
  * @parblock
- * SVE VLA port of tests/cpu/misc/neon_rot_ldr_at_top.cpp (position-vs-
+ * SVE VLA port of tests/cpu/memory/rotation/neon_rot_ldr_at_top.cpp (position-vs-
  * existence probe, plan ② of the 2026-09-04 attribution split).
  *
  * Same instruction shape as the NEON parent, lifted to SVE:

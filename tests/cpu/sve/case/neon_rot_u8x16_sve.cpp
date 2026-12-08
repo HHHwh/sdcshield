@@ -6,7 +6,7 @@
  * @test @b neon_rot_u8x16_sve
  * @parblock
  * SVE port of neon_rot_u8x16 (source: missing_testcases_20261009/
- * tests/cpu/misc/neon_rot_u8x16.cpp).
+ * tests/cpu/memory/rotation/neon_rot_u8x16.cpp).
  *
  * Lane-structure probe: the neon_rot_2src skeleton (2-source vector
  * load + rotating {add, eor, and, orr} + store temp + store

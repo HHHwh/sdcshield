@@ -6,7 +6,7 @@
  * @test @b movbe_dump_golden_sve
  * @parblock
  * SVE port of movbe_dump_golden (source: missing_testcases_20261009/
- * tests/cpu/misc/movbe_dump_golden.cpp).
+ * tests/cpu/memory/byte_swap/movbe_dump_golden.cpp).
  *
  * Cross-validation variant of the movbe round-trip: test_init (which runs
  * on the child main thread before the per-CPU workers spawn) writes the

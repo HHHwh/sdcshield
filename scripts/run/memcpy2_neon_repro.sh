@@ -236,8 +236,8 @@ capture_metadata()
         printf 'online_cpus=%s\n' "$(nproc)"
         printf 'binary=%s\n' "$BIN"
         printf 'binary_sha256='; sha256sum "$BIN" | cut -d' ' -f1
-        printf 'source=%s\n' "$ROOT/tests/cpu/neon_memcpy_cache/memcpy2_neon.cpp"
-        printf 'source_sha256='; sha256sum "$ROOT/tests/cpu/neon_memcpy_cache/memcpy2_neon.cpp" | cut -d' ' -f1
+        printf 'source=%s\n' "$ROOT/tests/cpu/memory/copy/memcpy2_neon.cpp"
+        printf 'source_sha256='; sha256sum "$ROOT/tests/cpu/memory/copy/memcpy2_neon.cpp" | cut -d' ' -f1
         printf 'script_sha256='; sha256sum "$SCRIPT" | cut -d' ' -f1
         printf 'ras_mc_summary:\n'
         if command -v ras-mc-ctl >/dev/null 2>&1; then

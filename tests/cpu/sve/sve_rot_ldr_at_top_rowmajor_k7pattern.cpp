@@ -5,7 +5,7 @@
  *
  * @test @b sve_rot_ldr_at_top_rowmajor_k7p_zero / k7p_one / k7p_rand / k7p_hiham
  * @parblock
- * SVE VLA port of tests/cpu/misc/
+ * SVE VLA port of tests/cpu/memory/rotation/
  * neon_rot_ldr_at_top_rowmajor_k7pattern.cpp — K7 pattern battery,
  * SVE lane shape (2026-09-13 campaign
  * docs/CORE179_READPATH_LOCALIZATION_CAMPAIGN_20260913.md §8).
