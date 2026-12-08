@@ -13,7 +13,7 @@
 # Deterministic (no randomness): every parameter is derived from the case index,
 # so the build is reproducible.
 #
-# Output (into tests/cpu/arm64/sdc_fuzzing/):
+# Output (into tests/cpu/numerics/eigen/sparse/sdc_fuzzing/):
 #   case_NNN_<cluster>.cpp    (100 files)
 #   cases_index.csv           (case -> {N, mseed, mode, bseed, cluster, desc})
 # The meson.build is hand-written (stable), not regenerated, to list the 100 files.
@@ -26,7 +26,7 @@ import csv
 
 OUT_DIR = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-    "tests", "cpu", "arm64", "sdc_fuzzing",
+    "tests", "cpu", "numerics", "eigen", "sparse", "sdc_fuzzing",
 )
 
 NUM_CASES = 100

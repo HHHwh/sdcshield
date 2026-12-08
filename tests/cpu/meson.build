@@ -720,11 +720,11 @@ tests_set_sve.add(
 if host_machine.cpu_family() == 'aarch64'
     tests_set_sve_vla.add(
         files(
-            'sve/sve_rot_ldr_at_top.cpp',
-            'sve/sve_rot_ldr_at_top_rowmajor.cpp',
-            'sve/sve_rot_ldr_at_top_rowmajor_k5inter_rand.cpp',
-            'sve/sve_rot_ldr_at_top_rowmajor_k7pattern.cpp',
-            'sve/sve_rot_ldr_at_top_rowmajor_k3res.cpp',
+            'memory/rotation/sve_rot_ldr_at_top.cpp',
+            'memory/rotation/sve_rot_ldr_at_top_rowmajor.cpp',
+            'memory/rotation/sve_rot_ldr_at_top_rowmajor_k5inter_rand.cpp',
+            'memory/rotation/sve_rot_ldr_at_top_rowmajor_k7pattern.cpp',
+            'memory/rotation/sve_rot_ldr_at_top_rowmajor_k3res.cpp',
         )
     )
 endif
@@ -932,7 +932,7 @@ tests_set_base.add(
         # only at the reset default. Same-mode fesetround golden, software
         # FZ flush mirror, per-mode tie liveness assertion, FPCR
         # save/restore discipline. Runs on ANY aarch64 (no SVE needed).
-        'execution/fma/fpcr_rounding_cartesian_arm.cpp',
+        'execution/floating_point/fpcr_rounding_cartesian_arm.cpp',
         'execution/fma/fma_patterns_avx512_pd.cpp',
         'execution/fma/fma_patterns_avx512_ps.cpp',
         'execution/fma/fma_tail_avx2.cpp',
@@ -1775,22 +1775,17 @@ endif
 # aarch64 so x86-64 is untouched. Test IDs carry an `_arm` suffix and are
 # distinct from the tests/cpu/execution/integer (no-suffix) set ported earlier.
 if host_machine.cpu_family() == 'aarch64'
-    subdir('execution/integer/arm')
+    subdir('build/arm_integer')
 endif
 
 # ARM64-native NEON + crypto (AES) tests. The subdir guards the actual build
 # behind `if host_machine.cpu_family() == 'aarch64'` so x86-64 is untouched.
-subdir('arm64')
+subdir('build/arm64')
 
-# sdc_fuzzing (the 100 core-179 SDC reproducer cases, BETA) was retired by
-# main 102891dd "dele" (2026-11-26): the whole tests/cpu/arm64/sdc_fuzzing/
-# tree went away. Its subdir() reference is removed here to match — a stale
-# reference breaks every meson reconfigure/fresh setup (nonexistent build
-# file). The generator scripts/generate_sdc_fuzz_cases.py stays untouched.
-# SVE ports of the 53 avx-named tests (fma/mesh/eigen/ipsec). Same
-# self-gating pattern as arm64/ above: the subdir's own meson.build wraps
-# everything in the aarch64 guard, so x86-64 is untouched.
-subdir('sve')
+# The retired sdc_fuzzing suite has no build entry point. Its standalone
+# generator writes to numerics/eigen/sparse/sdc_fuzzing/.
+# The SVE manifest keeps its own aarch64 and compiler feature guards.
+subdir('build/sve')
 # fmov/: LDP/STP 拷贝探针族 + adaptive_ldp_stp 引擎（346 套件
 # SIMDFPLoadStoreMemLoopCpy 谱系）。同上自门控模式，x86-64 untouched。
 subdir('memory/fmov')
