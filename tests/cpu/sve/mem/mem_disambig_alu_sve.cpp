@@ -6,7 +6,7 @@
  * @test @b mem_disambig_alu_sve
  * @parblock
  * SVE port of mem_disambig_alu (source: missing_testcases_20261009/
- * tests/cpu/memory/mem_disambig_alu.cpp).
+ * tests/cpu/memory/forwarding/mem_disambig_alu.cpp).
  *
  * Memory-disambiguation predictor probe: store-to-load forwarding at a
  * RANDOM, data-dependent address. The scalar original stores res to

@@ -5,7 +5,7 @@
  *
  * @test @b sve_rot_ldr_at_top_rowmajor
  * @parblock
- * SVE VLA port of tests/cpu/misc/neon_rot_ldr_at_top_rowmajor.cpp
+ * SVE VLA port of tests/cpu/memory/rotation/neon_rot_ldr_at_top_rowmajor.cpp
  * (order variant of the position probe, 2026-09-08).
  *
  * The 55-record dump campaign on the NEON family showed corruption

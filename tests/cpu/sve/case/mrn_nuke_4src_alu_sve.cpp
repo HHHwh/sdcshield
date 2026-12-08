@@ -6,7 +6,7 @@
  * @test @b mrn_nuke_4src_alu_sve
  * @parblock
  * SVE port of mrn_nuke_4src_alu (source: missing_testcases_20261009/
- * tests/cpu/misc/mrn_nuke_4src_alu.cpp).
+ * tests/cpu/memory/forwarding/mrn/mrn_nuke_4src_alu.cpp).
  *
  * Dependency-chain depth axis, depth = 3: 4-source load + data-ALU
  * feeding the svst1 -> ldr z -> svst1 memory-renaming skeleton. Rotating

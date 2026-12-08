@@ -68,31 +68,31 @@ endif
 
 tests_set_base.add(
     files(
-        'ifs/sandstone_ifs.c',
-        'ifs/ifs.c',
+        'platform/ifs/sandstone_ifs.c',
+        'platform/ifs/ifs.c',
         # Memory test suite (ported from the reference tree). The 7 NEON-backed
         # tests (vmovnt*, memcpy_variations_dyn) self-skip on non-aarch64 via
         # #ifdef __aarch64__ guards in init/run; the other 12 are arch-neutral
         # (std::memcpy / std::atomic / __sync_synchronize / portable inline asm).
-        'memory/memcpy0.cpp',
-        'memory/memcpy1.cpp',
-        'memory/memcpy_l1d_size.cpp',
-        'memory/memcpy_l2_cache_size.cpp',
-        'L3_cache_920/memcpy_l3_cache_size.cpp',
-        'memory/memcpy_sem.cpp',
-        'memory/memcpy_shuffle.cpp',
-        'memory/memcpy_shuffle_v2.cpp',
-        'memory/mem_disambiguation.cpp',
-        'memory/mfence.cpp',
-        'memory/mfence_pure.cpp',
-        'memory/modified_sort.cpp',
-        'memory/memcpy_variations_dyn.cpp',
-        'memory/vmovnt1.cpp',
-        'memory/vmovnt1_vex.cpp',
-        'memory/vmovnt2.cpp',
-        'memory/vmovnt2_vex.cpp',
-        'memory/vmovnt3.cpp',
-        'memory/vmovnt3_vex.cpp',
+        'memory/copy/memcpy0.cpp',
+        'memory/copy/memcpy1.cpp',
+        'memory/copy/memcpy_l1d_size.cpp',
+        'memory/copy/memcpy_l2_cache_size.cpp',
+        'memory/cache/llc/memcpy_l3_cache_size.cpp',
+        'memory/copy/memcpy_sem.cpp',
+        'memory/copy/memcpy_shuffle.cpp',
+        'memory/copy/memcpy_shuffle_v2.cpp',
+        'memory/forwarding/mem_disambiguation.cpp',
+        'memory/ordering/mfence.cpp',
+        'memory/ordering/mfence_pure.cpp',
+        'memory/copy/modified_sort.cpp',
+        'memory/copy/memcpy_variations_dyn.cpp',
+        'memory/access/vmovnt1.cpp',
+        'memory/access/vmovnt1_vex.cpp',
+        'memory/access/vmovnt2.cpp',
+        'memory/access/vmovnt2_vex.cpp',
+        'memory/access/vmovnt3.cpp',
+        'memory/access/vmovnt3_vex.cpp',
         # MMU/TLB targeted stress test ("版图二 脆弱性驱动的靶向施压"). Stresses
         # the ARM64 page-table-walker state machine via forced TLB misses
         # (madvise MADV_DONTNEED), cross-page-boundary accesses, unaligned
@@ -100,37 +100,37 @@ tests_set_base.add(
         # corruption via byte-exact golden compare. The run path is compiled
         # out under #ifdef __aarch64__ and returns a clean EXIT_SKIP on
         # non-aarch64 (x86-64 untouched).
-        'memory/mmu_stress_arm.cpp',
+        'memory/mmu/mmu_stress_arm.cpp',
         # Random-access sweep over a large mmap: random offset + log-uniform
         # block length (64B..2MB) + NEON RMW transform with same-iteration
         # scalar golden (randomization hardening H5'). aarch64 NEON under
         # #ifdef, clean EXIT_SKIP elsewhere (x86-64 untouched).
-        'memory/random_access_sweep.cpp',
+        'memory/access/random_access_sweep.cpp',
         # Cache coherency / stress tests. cachebounce is portable (std::atomic);
         # cache_stress_aggressor uses ARM NEON under #ifdef __aarch64__ guards and
         # returns a clean EXIT_SKIP on non-aarch64 (x86-64 untouched).
-        'cache/cachebounce.cpp',
-        'cache/cache_stress_aggressor.cpp',
+        'memory/cache/stress/cachebounce.cpp',
+        'memory/cache/stress/cache_stress_aggressor.cpp',
         # Load-port pressure test (ported from the reference tree). Uses NEON
         # 128-bit vld1q_u32/vst1q_u32 under #ifdef __aarch64__ and returns a
         # clean EXIT_SKIP ("to be implemented (placeholder): ARM NEON required")
         # on non-aarch64 (x86-64 untouched).
-        'load_port/load_port.cpp',
+        'memory/load_port/load_port.cpp',
         # bit-41 address-path SDC fast reproducer (issue #874, 950-machine
         # campaign). NEON streaming RMW under #ifdef __aarch64__; the DECLARE_
         # TEST is outside the guard, so the id registers on all arches and
         # self-skips honestly on non-aarch64 (x86-64 untouched).
-        'misc/bit41_dram_stream_arm.cpp',
+        'memory/access/bit41_dram_stream_arm.cpp',
     )
 )
 
 # MPSC memcpy coherence stress test (ARM64-only). Ported from a standalone
 # GlusterFS-IOT-scheduler stress tool: producers route requests through a
-# 4-priority linked-list queue (tests/cpu/memory/list.h, kernel-style) and
+# 4-priority linked-list queue (tests/cpu/memory/copy/list.h, kernel-style) and
 # consumers memcpy per-thread mem_info_s buffers, checking b1..b5 stay byte-
 # identical (silent-data-corruption detection). Roles are assigned from CPU
 # topology (device_info[cpu].numa_id/die_id/core_id) per a pluggable
-# strategy config (tests/cpu/memory/strategy_config.h +
+# strategy config (tests/cpu/memory/copy/strategy_config.h +
 # memcpy_rewr_strategies.conf; cycle strategies via SANDSTONE_STRATEGY_INDEX,
 # override path via SANDSTONE_STRATEGY_CONF). The arch-timer inline asm
 # (mrs cntvct_el0/cntfrq_el0) has no x86 equivalent, so the test is built
@@ -140,15 +140,15 @@ tests_set_base.add(
 # beside the source at runtime regardless of the caller's CWD.
 if host_machine.cpu_family() == 'aarch64'
     memcpy_rewr_dep = declare_dependency(
-        compile_args : ['-DMEMCPY_REWR_SRC_DIR="' + meson.current_source_dir() + '/memory"'],
+        compile_args : ['-DMEMCPY_REWR_SRC_DIR="' + meson.current_source_dir() + '/memory/copy"'],
     )
     tests_set_base.add(
         when : memcpy_rewr_dep,
         if_true : files(
-            'memory/memcpy_rewr.cpp',
+            'memory/copy/memcpy_rewr.cpp',
             # NEON variant shares the original .conf via the same
-            # MEMCPY_REWR_SRC_DIR define (neon_memcpy_cache/memcpy_rewr_neon.cpp)
-            'neon_memcpy_cache/memcpy_rewr_neon.cpp',
+            # MEMCPY_REWR_SRC_DIR define (memory/copy/memcpy_rewr_neon.cpp)
+            'memory/copy/memcpy_rewr_neon.cpp',
         )
     )
 endif
@@ -165,39 +165,39 @@ endif
 # Test IDs inherit x86 AVX/SSE naming from the reference port but use NEON.
 tests_set_base.add(
     files(
-        'mesh/mesh_upi_avx_sym.cpp',
-        'mesh/mesh_upi_avx2_asymm_distrib_int.cpp',
-        'mesh/mesh_upi_avx2_asymm_distrib_write_int.cpp',
-        'mesh/mesh_upi_avx2_asymm_int.cpp',
-        'mesh/mesh_upi_avx2_asymm_write_int.cpp',
-        'L3_cache_920/mesh_upi_avx2_read_L3_int.cpp',
-        'L3_cache_920/mesh_upi_avx2_read_only_int.cpp',
-        'mesh/mesh_upi_avx2_symm_int.cpp',
-        'L3_cache_920/mesh_upi_avx2_write_only_int.cpp',
-        'mesh/mesh_upi_avx512_asymm_distrib_int.cpp',
-        'mesh/mesh_upi_avx512_asymm_distrib_write_int.cpp',
-        'mesh/mesh_upi_avx512_asymm_int.cpp',
-        'L3_cache_920/mesh_upi_avx512_asymm_read_L3_int.cpp',
-        'L3_cache_920/mesh_upi_avx512_asymm_read_only_int.cpp',
-        'mesh/mesh_upi_avx512_asymm_write_int.cpp',
-        'L3_cache_920/mesh_upi_avx512_asymm_write_only_int.cpp',
-        'mesh/mesh_upi_avx512_sym.cpp',
-        'mesh/mesh_upi_avx512_symm_int.cpp',
+        'memory/interconnect/mesh_upi_avx_sym.cpp',
+        'memory/interconnect/mesh_upi_avx2_asymm_distrib_int.cpp',
+        'memory/interconnect/mesh_upi_avx2_asymm_distrib_write_int.cpp',
+        'memory/interconnect/mesh_upi_avx2_asymm_int.cpp',
+        'memory/interconnect/mesh_upi_avx2_asymm_write_int.cpp',
+        'memory/cache/llc/mesh_upi_avx2_read_L3_int.cpp',
+        'memory/cache/llc/mesh_upi_avx2_read_only_int.cpp',
+        'memory/interconnect/mesh_upi_avx2_symm_int.cpp',
+        'memory/cache/llc/mesh_upi_avx2_write_only_int.cpp',
+        'memory/interconnect/mesh_upi_avx512_asymm_distrib_int.cpp',
+        'memory/interconnect/mesh_upi_avx512_asymm_distrib_write_int.cpp',
+        'memory/interconnect/mesh_upi_avx512_asymm_int.cpp',
+        'memory/cache/llc/mesh_upi_avx512_asymm_read_L3_int.cpp',
+        'memory/cache/llc/mesh_upi_avx512_asymm_read_only_int.cpp',
+        'memory/interconnect/mesh_upi_avx512_asymm_write_int.cpp',
+        'memory/cache/llc/mesh_upi_avx512_asymm_write_only_int.cpp',
+        'memory/interconnect/mesh_upi_avx512_sym.cpp',
+        'memory/interconnect/mesh_upi_avx512_symm_int.cpp',
         # First FP mesh variant: cross-core shared-data f64
         # production/consumption — NEON vfmaq_f64 chains on both sides
         # of the shared buffer with exact 0.5-multiple arithmetic
         # (order-independent sums, byte-exact). The remote-access x
         # compute compound the int-only mesh family never covered.
-        'mesh/mesh_upi_avx512_symm_f64.cpp',
-        'mesh/mesh_upi_sse_asymm_distrib_int.cpp',
-        'mesh/mesh_upi_sse_asymm_distrib_write_int.cpp',
-        'mesh/mesh_upi_sse_asymm_int.cpp',
-        'mesh/mesh_upi_sse_asymm_write_int.cpp',
-        'L3_cache_920/mesh_upi_sse_read_L3_int.cpp',
-        'L3_cache_920/mesh_upi_sse_read_only_int.cpp',
-        'mesh/mesh_upi_sse_sym.cpp',
-        'mesh/mesh_upi_sse_symm_int.cpp',
-        'L3_cache_920/mesh_upi_sse_write_only_int.cpp',
+        'memory/interconnect/mesh_upi_avx512_symm_f64.cpp',
+        'memory/interconnect/mesh_upi_sse_asymm_distrib_int.cpp',
+        'memory/interconnect/mesh_upi_sse_asymm_distrib_write_int.cpp',
+        'memory/interconnect/mesh_upi_sse_asymm_int.cpp',
+        'memory/interconnect/mesh_upi_sse_asymm_write_int.cpp',
+        'memory/cache/llc/mesh_upi_sse_read_L3_int.cpp',
+        'memory/cache/llc/mesh_upi_sse_read_only_int.cpp',
+        'memory/interconnect/mesh_upi_sse_sym.cpp',
+        'memory/interconnect/mesh_upi_sse_symm_int.cpp',
+        'memory/cache/llc/mesh_upi_sse_write_only_int.cpp',
     )
 )
 
@@ -205,15 +205,15 @@ tests_set_base.add(
 # intrinsics, no inline asm — portable C++ that builds on all arches).
 tests_set_base.add(
     files(
-        'lock/lockgen.cpp',
-        'lock/lock_instr.cpp',
-        'lock/lockless_cmpxchg.cpp',
-        'lock/lockless_cmpxchg8b.cpp',
-        'lock/lockless_cmpxchg16b.cpp',
-        'lock/locks.cpp',
-        'lock/locks_ccb.cpp',
-        'lock/locks_ccb_xch_only.cpp',
-        'lock/locks_xch_only.cpp',
+        'synchronization/locks/lockgen.cpp',
+        'synchronization/locks/lock_instr.cpp',
+        'synchronization/locks/lockless_cmpxchg.cpp',
+        'synchronization/locks/lockless_cmpxchg8b.cpp',
+        'synchronization/locks/lockless_cmpxchg16b.cpp',
+        'synchronization/locks/locks.cpp',
+        'synchronization/locks/locks_ccb.cpp',
+        'synchronization/locks/locks_ccb_xch_only.cpp',
+        'synchronization/locks/locks_xch_only.cpp',
     )
 )
 
@@ -222,7 +222,7 @@ tests_set_base.add(
 if host_machine.cpu_family() == 'aarch64'
     tests_set_base.add(
         files(
-            'ist/ist.c',
+            'platform/ist/ist.c',
         )
     )
 endif
@@ -236,17 +236,17 @@ endif
 # (vshlq/vorrq/vbicq/vzip1q/vmaxvq...) plus independent scalar goldens.
 tests_set_base.add(
     files(
-        'vector/swizzle.cpp',
-        'vector/insert_extract.cpp',
-        'vector/kreg1.cpp',
-        'vector/kreg2.cpp',
-        'vector/kreg3.cpp',
-        'vector/kreg4.cpp',
-        'vector/kreg5.cpp',
-        'vector/kreg6.cpp',
-        'vector/kreg7.cpp',
-        'vector/kreg8.cpp',
-        'vector/kreg9.cpp',
+        'execution/vector/swizzle.cpp',
+        'execution/vector/insert_extract.cpp',
+        'execution/vector/kreg1.cpp',
+        'execution/vector/kreg2.cpp',
+        'execution/vector/kreg3.cpp',
+        'execution/vector/kreg4.cpp',
+        'execution/vector/kreg5.cpp',
+        'execution/vector/kreg6.cpp',
+        'execution/vector/kreg7.cpp',
+        'execution/vector/kreg8.cpp',
+        'execution/vector/kreg9.cpp',
     )
 )
 
@@ -259,41 +259,28 @@ tests_set_base.add(
 # the reference tree's selection.
 tests_set_base.add(
     files(
-        'atomic/atomic_simd_128.cpp',
-        #'atomic/atomic_simd_128_unaligned.cpp',
-        'atomic/atomic_simd_256.cpp',
-        #'atomic/atomic_simd_256_unaligned.cpp',
-        'atomic/atomic_simd_512.cpp',
-        'atomic/atomic_seq_cst.cpp',
+        'synchronization/atomic/atomic_simd_128.cpp',
+        #'synchronization/atomic/atomic_simd_128_unaligned.cpp',
+        'synchronization/atomic/atomic_simd_256.cpp',
+        #'synchronization/atomic/atomic_simd_256_unaligned.cpp',
+        'synchronization/atomic/atomic_simd_512.cpp',
+        'synchronization/atomic/atomic_seq_cst.cpp',
     )
 )
 
-# Misc test suite (9 tests). Includes core-179 SDC trigger probes (mrn_*)
-# — part of the research testbed for the real silent-data-corruption defect
-# observed on Kunpeng 920 core 179. The mrn_* files use
-# #if defined(__x86_64__) || defined(__i386__) ... #elif defined(__aarch64__)
-# dual-arch inline-asm (movq/str, ldr). movmskpspd and movq2dq use x86 SSE
-# intrinsics fully enclosed inside the x86-only #if branch, with an aarch64
-# NEON/inline-asm counterpart in #elif — so x86 is untouched and ARM64 has a
-# real implementation (no placeholder skip needed).
-# The movbe_* byte-swap series (movbe, movbe_dump, 11 movbe_dump_probe_*)
-# moved to the arm64 suite (tests/cpu/arm64): they are the core-179 research
-# probes and are classified ARM64-only like the rest of that testbed.
-# mite.cpp / movdq2q.cpp are ARM-only implementations added by the port
-# (54fa36a7, no x86 branch despite the original comment): they are guarded
-# to aarch64 below — the x86 build broke on <arm_neon.h> / 'w0' registers
-# until this was guarded.
+# Portable and dual-architecture forwarding and vector-transfer tests.
+# The ARM-only mite/movdq2q and movbe probes have separate build guards.
 tests_set_base.add(
     files(
-        'misc/partial_store_forwarding.cpp',
-        'misc/movmskpspd.cpp',
-        'misc/movq2dq.cpp',
-        'misc/mrn_nuke.cpp',
-        'misc/mrn_pairs.cpp',
-        'misc/mrn_reloaded.cpp',
-        'misc/mrn_rmw.cpp',
-        'misc/mrn_rmw_dump.cpp',
-        'misc/mrn_flags.cpp',
+        'memory/forwarding/partial_store_forwarding.cpp',
+        'execution/vector/movmskpspd.cpp',
+        'execution/vector/movq2dq.cpp',
+        'memory/forwarding/mrn/mrn_nuke.cpp',
+        'memory/forwarding/mrn/mrn_pairs.cpp',
+        'memory/forwarding/mrn/mrn_reloaded.cpp',
+        'memory/forwarding/mrn/mrn_rmw.cpp',
+        'memory/forwarding/mrn/mrn_rmw_dump.cpp',
+        'memory/forwarding/mrn/mrn_flags.cpp',
     )
 )
 
@@ -304,35 +291,10 @@ tests_set_base.add(
 # neon_rot_ldr_rand_thread: issue #339 fix — the board-local wangxu draft
 # carved ALL buffers from one pool with independent random offsets (false-SDC
 # overlap); this variant partitions the pool into disjoint init/thread zones.
-# The arm-0102/ subdir (trigger-format variants, kreg7/8 etc.) was retired
-# 2026-11-03 ("delete old") — its 10 base files are gone; the _sve variants
-# under sve/kreg/ stay registered in their own block.
-# The 2026-10-31 bulk registration (71 files) imports the remaining
-# core-179-family research probes that arrived with the d61b7de1 source drop:
-#   - misc/neon_rot_* (1src/fwd_probe/nop_gap/stale_reload/store_only/
-#     u32x4/u8x16 + the ldr_at_top_* sweep: dump/ldr4/ldr5/lsqfill(_v2)/mla/
-#     offdiag/prefetch/priv/rfport(_v2)/robfill(_np)/str3/str4(_checkall)/
-#     sub/tlbstress + rowmajor_{dualcmp,dump,gps,k2pureload,k4gap,k4bgap,
-#     k5far,scalar64,str3_checkall}) — NEON/asm variants with no x86 branch
-#   - misc/mrn_* 2src/3src/4src/dense/recross/keep8/diff_* family and the
-#     mrn_rmw_{fwd,diff,timing}_probe trio — aarch64 asm probes
-#   - misc/movbe_{dump_golden,l1d_vs_l2,l1d_variants,str_multiload} —
-#     ARM (ldr/rev) hot-loop variants of the movbe byte-swap family;
-#     NOTE: the movbe/movbe_dump/movbe_dump_probe_* base files themselves
-#     stay in tests/cpu/arm64/ (their registered home) — the copies under
-#     misc/ are unregistered duplicates and MUST NOT be added here
-#     (duplicate DECLARE_TEST id = duplicate symbol at link time).
-#   - misc/agu_stress_{1src,store_only,unaligned}, probe_{alu,asm}_fwd —
-#     AGU / forwarding probes with raw aarch64 asm
-#   - misc/sched_storm_{baseline,futex,hybrid,thread} — scheduler-activity
-#     stimulus family (core-179 panic root-cause follow-up; portable futex/
-#     clone syscalls but research-owned by the ARM core-179 testbed, kept
-#     aarch64-only like the rest of the family)
-#   - misc/stress_{fma,sub,xor}, core179_kernel_sdc_repro — ALU stress and
-#     the kernel-shaped repro payload
-#   - cache/cachebounce_sdc, cache_stress_civac (dc civac asm),
-#     memory/mem_disambig_alu (store-forwarding discrimination probe)
-# The 2026-11-16 import brings misc/adaptive_mem_sdc (3-file byte-identical
+# This source group includes ARM rotation, forwarding, byte-swap and
+# execution probes. The movbe base/dump tests are registered in arm64/.
+# The adaptive_mem_sdc family lives in memory/adaptive/. Its original
+# 2026-11-16 import was a three-file, byte-identical
 # migration from the research repo's working tree).  The 2026-11-25 second
 # backport (research working-tree snapshot, NOT byte-identical: the #868
 # latecomer fstat gate and the @test parblock are autoci-only and were
@@ -349,74 +311,74 @@ tests_set_base.add(
 if host_machine.cpu_family() == 'aarch64'
     tests_set_base.add(
         files(
-            'misc/adaptive_mem_sdc.cpp',
-            'misc/adaptive_mem_sdc_detect.cpp',
-            'misc/adaptive_mem_sdc_stress.cpp',
-            'misc/fmov_train_3ldp_stp.cpp',
-            'misc/fmov_train_3ldr_str.cpp',
-            'misc/fmov_train_ldr_str.cpp',
-            'misc/fmov_train_ldp_stp.cpp',
-            'misc/fmov_train_ldr_str_l2l3.cpp',
-            'misc/fmov_train_ldp_stp_l2l3.cpp',
-            'misc/fmov_train_droop.cpp',
-            'misc/fmov_train_gdroop_ldr_str.cpp',
-            'misc/fmov_train_gdroop_ldp_stp.cpp',
-            'misc/fmov_train_gdroop_ldr_str_intr.cpp',
-            'misc/fmov_train_gdroop_ldp_stp_intr.cpp',
-            'misc/loop_check_m.cpp',
-            'misc/mite.cpp',
-            'misc/movdq2q.cpp',
-            'misc/neon_rot_ldr_at_top.cpp',
-            'misc/neon_rot_ldr_at_top_rowmajor.cpp',
-            'misc/neon_rot_ldr_at_top_rowmajor_strfwd.cpp',
-            'misc/neon_rot_ldr_at_top_rowmajor_waw2str.cpp',
-            'misc/neon_rot_ldr_at_top_rowmajor_dstr4.cpp',
+            'memory/adaptive/adaptive_mem_sdc.cpp',
+            'memory/adaptive/adaptive_mem_sdc_detect.cpp',
+            'memory/adaptive/adaptive_mem_sdc_stress.cpp',
+            'memory/fmov/fmov_train_3ldp_stp.cpp',
+            'memory/fmov/fmov_train_3ldr_str.cpp',
+            'memory/fmov/fmov_train_ldr_str.cpp',
+            'memory/fmov/fmov_train_ldp_stp.cpp',
+            'memory/fmov/fmov_train_ldr_str_l2l3.cpp',
+            'memory/fmov/fmov_train_ldp_stp_l2l3.cpp',
+            'memory/fmov/fmov_train_droop.cpp',
+            'memory/fmov/fmov_train_gdroop_ldr_str.cpp',
+            'memory/fmov/fmov_train_gdroop_ldp_stp.cpp',
+            'memory/fmov/fmov_train_gdroop_ldr_str_intr.cpp',
+            'memory/fmov/fmov_train_gdroop_ldp_stp_intr.cpp',
+            'execution/frontend/loop_check_m.cpp',
+            'execution/frontend/mite.cpp',
+            'execution/vector/movdq2q.cpp',
+            'memory/rotation/neon_rot_ldr_at_top.cpp',
+            'memory/rotation/neon_rot_ldr_at_top_rowmajor.cpp',
+            'memory/rotation/neon_rot_ldr_at_top_rowmajor_strfwd.cpp',
+            'memory/rotation/neon_rot_ldr_at_top_rowmajor_waw2str.cpp',
+            'memory/rotation/neon_rot_ldr_at_top_rowmajor_dstr4.cpp',
             # L2_cache/ —— 2026-11-26 分支 L2 驻留族回迁（2026-11-27 落 main）：
             # 19 族 × 128k/256k/512k 三档（block=档位、WIN=2×、每 sweep 随机
             # 64B 对齐共享偏移滑窗 + 0x5A 污染；标量全窗金身或 src-窗口
             # memcmp），纯 NEON/标量数据面。恒等直通三族（写侧快检测器 L2 版）：
-            'L2_cache/neon_rot_ldr_at_top_rowmajor_strfwd_l2_128k.cpp',
-            'L2_cache/neon_rot_ldr_at_top_rowmajor_strfwd_l2_256k.cpp',
-            'L2_cache/neon_rot_ldr_at_top_rowmajor_strfwd_l2_512k.cpp',
-            'L2_cache/neon_rot_ldr_at_top_rowmajor_waw2str_l2_128k.cpp',
-            'L2_cache/neon_rot_ldr_at_top_rowmajor_waw2str_l2_256k.cpp',
-            'L2_cache/neon_rot_ldr_at_top_rowmajor_waw2str_l2_512k.cpp',
-            'L2_cache/neon_rot_ldr_at_top_rowmajor_dstr4_l2_128k.cpp',
-            'L2_cache/neon_rot_ldr_at_top_rowmajor_dstr4_l2_256k.cpp',
-            'L2_cache/neon_rot_ldr_at_top_rowmajor_dstr4_l2_512k.cpp',
+            'memory/cache/l2/neon_rot_ldr_at_top_rowmajor_strfwd_l2_128k.cpp',
+            'memory/cache/l2/neon_rot_ldr_at_top_rowmajor_strfwd_l2_256k.cpp',
+            'memory/cache/l2/neon_rot_ldr_at_top_rowmajor_strfwd_l2_512k.cpp',
+            'memory/cache/l2/neon_rot_ldr_at_top_rowmajor_waw2str_l2_128k.cpp',
+            'memory/cache/l2/neon_rot_ldr_at_top_rowmajor_waw2str_l2_256k.cpp',
+            'memory/cache/l2/neon_rot_ldr_at_top_rowmajor_waw2str_l2_512k.cpp',
+            'memory/cache/l2/neon_rot_ldr_at_top_rowmajor_dstr4_l2_128k.cpp',
+            'memory/cache/l2/neon_rot_ldr_at_top_rowmajor_dstr4_l2_256k.cpp',
+            'memory/cache/l2/neon_rot_ldr_at_top_rowmajor_dstr4_l2_512k.cpp',
             # 1a 波计算底盘八族（rowmajor 谱系 L2 扩展，batch1 模板）：
-            'L2_cache/neon_rot_ldr_at_top_rowmajor_l2_128k.cpp',
-            'L2_cache/neon_rot_ldr_at_top_rowmajor_l2_256k.cpp',
-            'L2_cache/neon_rot_ldr_at_top_rowmajor_l2_512k.cpp',
-            'L2_cache/neon_rot_ldr_at_top_rowmajor_fp64_dump_l2_128k.cpp',
-            'L2_cache/neon_rot_ldr_at_top_rowmajor_fp64_dump_l2_256k.cpp',
-            'L2_cache/neon_rot_ldr_at_top_rowmajor_fp64_dump_l2_512k.cpp',
-            'L2_cache/neon_rot_ldr_at_top_rowmajor_dump_l2_128k.cpp',
-            'L2_cache/neon_rot_ldr_at_top_rowmajor_dump_l2_256k.cpp',
-            'L2_cache/neon_rot_ldr_at_top_rowmajor_dump_l2_512k.cpp',
-            'L2_cache/neon_rot_ldr_at_top_rowmajor_dualcmp_l2_128k.cpp',
-            'L2_cache/neon_rot_ldr_at_top_rowmajor_dualcmp_l2_256k.cpp',
-            'L2_cache/neon_rot_ldr_at_top_rowmajor_dualcmp_l2_512k.cpp',
-            'L2_cache/neon_rot_ldr_at_top_rowmajor_fp64_dup2_l2_128k.cpp',
-            'L2_cache/neon_rot_ldr_at_top_rowmajor_fp64_dup2_l2_256k.cpp',
-            'L2_cache/neon_rot_ldr_at_top_rowmajor_fp64_dup2_l2_512k.cpp',
-            'L2_cache/neon_rot_ldr_at_top_rowmajor_fp64_dup3_l2_128k.cpp',
-            'L2_cache/neon_rot_ldr_at_top_rowmajor_fp64_dup3_l2_256k.cpp',
-            'L2_cache/neon_rot_ldr_at_top_rowmajor_fp64_dup3_l2_512k.cpp',
-            'L2_cache/neon_rot_ldr_at_top_rowmajor_str3_checkall_l2_128k.cpp',
-            'L2_cache/neon_rot_ldr_at_top_rowmajor_str3_checkall_l2_256k.cpp',
-            'L2_cache/neon_rot_ldr_at_top_rowmajor_str3_checkall_l2_512k.cpp',
-            'L2_cache/neon_rot_ldr_at_top_rowmajor_scalar64_l2_128k.cpp',
-            'L2_cache/neon_rot_ldr_at_top_rowmajor_scalar64_l2_256k.cpp',
-            'L2_cache/neon_rot_ldr_at_top_rowmajor_scalar64_l2_512k.cpp',
+            'memory/cache/l2/neon_rot_ldr_at_top_rowmajor_l2_128k.cpp',
+            'memory/cache/l2/neon_rot_ldr_at_top_rowmajor_l2_256k.cpp',
+            'memory/cache/l2/neon_rot_ldr_at_top_rowmajor_l2_512k.cpp',
+            'memory/cache/l2/neon_rot_ldr_at_top_rowmajor_fp64_dump_l2_128k.cpp',
+            'memory/cache/l2/neon_rot_ldr_at_top_rowmajor_fp64_dump_l2_256k.cpp',
+            'memory/cache/l2/neon_rot_ldr_at_top_rowmajor_fp64_dump_l2_512k.cpp',
+            'memory/cache/l2/neon_rot_ldr_at_top_rowmajor_dump_l2_128k.cpp',
+            'memory/cache/l2/neon_rot_ldr_at_top_rowmajor_dump_l2_256k.cpp',
+            'memory/cache/l2/neon_rot_ldr_at_top_rowmajor_dump_l2_512k.cpp',
+            'memory/cache/l2/neon_rot_ldr_at_top_rowmajor_dualcmp_l2_128k.cpp',
+            'memory/cache/l2/neon_rot_ldr_at_top_rowmajor_dualcmp_l2_256k.cpp',
+            'memory/cache/l2/neon_rot_ldr_at_top_rowmajor_dualcmp_l2_512k.cpp',
+            'memory/cache/l2/neon_rot_ldr_at_top_rowmajor_fp64_dup2_l2_128k.cpp',
+            'memory/cache/l2/neon_rot_ldr_at_top_rowmajor_fp64_dup2_l2_256k.cpp',
+            'memory/cache/l2/neon_rot_ldr_at_top_rowmajor_fp64_dup2_l2_512k.cpp',
+            'memory/cache/l2/neon_rot_ldr_at_top_rowmajor_fp64_dup3_l2_128k.cpp',
+            'memory/cache/l2/neon_rot_ldr_at_top_rowmajor_fp64_dup3_l2_256k.cpp',
+            'memory/cache/l2/neon_rot_ldr_at_top_rowmajor_fp64_dup3_l2_512k.cpp',
+            'memory/cache/l2/neon_rot_ldr_at_top_rowmajor_str3_checkall_l2_128k.cpp',
+            'memory/cache/l2/neon_rot_ldr_at_top_rowmajor_str3_checkall_l2_256k.cpp',
+            'memory/cache/l2/neon_rot_ldr_at_top_rowmajor_str3_checkall_l2_512k.cpp',
+            'memory/cache/l2/neon_rot_ldr_at_top_rowmajor_scalar64_l2_128k.cpp',
+            'memory/cache/l2/neon_rot_ldr_at_top_rowmajor_scalar64_l2_256k.cpp',
+            'memory/cache/l2/neon_rot_ldr_at_top_rowmajor_scalar64_l2_512k.cpp',
             # GPS 标签族：gps_l2（32 位偏移档族自有标签格式）+ k3res_l2
             # （K3 驻留判别格底盘 L2 版，判别使命退役披露=常驻慢检测器）：
-            'L2_cache/neon_rot_ldr_at_top_rowmajor_gps_l2_128k.cpp',
-            'L2_cache/neon_rot_ldr_at_top_rowmajor_gps_l2_256k.cpp',
-            'L2_cache/neon_rot_ldr_at_top_rowmajor_gps_l2_512k.cpp',
-            'L2_cache/neon_rot_ldr_at_top_rowmajor_k3res_l2_128k.cpp',
-            'L2_cache/neon_rot_ldr_at_top_rowmajor_k3res_l2_256k.cpp',
-            'L2_cache/neon_rot_ldr_at_top_rowmajor_k3res_l2_512k.cpp',
+            'memory/cache/l2/neon_rot_ldr_at_top_rowmajor_gps_l2_128k.cpp',
+            'memory/cache/l2/neon_rot_ldr_at_top_rowmajor_gps_l2_256k.cpp',
+            'memory/cache/l2/neon_rot_ldr_at_top_rowmajor_gps_l2_512k.cpp',
+            'memory/cache/l2/neon_rot_ldr_at_top_rowmajor_k3res_l2_128k.cpp',
+            'memory/cache/l2/neon_rot_ldr_at_top_rowmajor_k3res_l2_256k.cpp',
+            'memory/cache/l2/neon_rot_ldr_at_top_rowmajor_k3res_l2_512k.cpp',
             # 1b 波 k 系六族（跨距/图案/纯读轴的 L2 版，18 件 24 id）：
             # k4gap=4 跨距 ldr 前置 8 连 nop（RF 旁路窗臂）/ k4bgap=4 跨距
             # store 背靠背（ALU→store-data 旁路臂）/ k5far=5 跨距远邻 /
@@ -424,38 +386,38 @@ if host_machine.cpu_family() == 'aarch64'
             # ×3 档=9 id（第四格 k7p_rand 故意不移植=字节同假象克隆）/
             # k2pureload=纯读风暴臂（热环零 store）。0102 病核 179 协议见
             # 各件头注（本机按健康机全核）。
-            'L2_cache/neon_rot_ldr_at_top_rowmajor_k4gap_l2_128k.cpp',
-            'L2_cache/neon_rot_ldr_at_top_rowmajor_k4gap_l2_256k.cpp',
-            'L2_cache/neon_rot_ldr_at_top_rowmajor_k4gap_l2_512k.cpp',
-            'L2_cache/neon_rot_ldr_at_top_rowmajor_k4bgap_l2_128k.cpp',
-            'L2_cache/neon_rot_ldr_at_top_rowmajor_k4bgap_l2_256k.cpp',
-            'L2_cache/neon_rot_ldr_at_top_rowmajor_k4bgap_l2_512k.cpp',
-            'L2_cache/neon_rot_ldr_at_top_rowmajor_k7pattern_l2_128k.cpp',
-            'L2_cache/neon_rot_ldr_at_top_rowmajor_k7pattern_l2_256k.cpp',
-            'L2_cache/neon_rot_ldr_at_top_rowmajor_k7pattern_l2_512k.cpp',
-            'L2_cache/neon_rot_ldr_at_top_rowmajor_k5far_l2_128k.cpp',
-            'L2_cache/neon_rot_ldr_at_top_rowmajor_k5far_l2_256k.cpp',
-            'L2_cache/neon_rot_ldr_at_top_rowmajor_k5far_l2_512k.cpp',
-            'L2_cache/neon_rot_ldr_at_top_rowmajor_k5inter_rand_l2_128k.cpp',
-            'L2_cache/neon_rot_ldr_at_top_rowmajor_k5inter_rand_l2_256k.cpp',
-            'L2_cache/neon_rot_ldr_at_top_rowmajor_k5inter_rand_l2_512k.cpp',
-            'L2_cache/neon_rot_ldr_at_top_rowmajor_k2pureload_l2_128k.cpp',
-            'L2_cache/neon_rot_ldr_at_top_rowmajor_k2pureload_l2_256k.cpp',
-            'L2_cache/neon_rot_ldr_at_top_rowmajor_k2pureload_l2_512k.cpp',
-            'misc/neon_rot_ldr_at_top_rowmajor_k5inter_rand.cpp',
-            'misc/neon_rot_ldr_at_top_rowmajor_k7pattern.cpp',
-            'misc/neon_rot_ldr_at_top_rowmajor_k3res.cpp',
-            'misc/agu_stress_1src.cpp',
-            'misc/agu_stress_store_only.cpp',
-            'misc/agu_stress_unaligned.cpp',
-            'cache/cachebounce_sdc.cpp',
-            'cache/cache_stress_civac.cpp',
-            'cache/cache_stress_clflush_2.cpp',
-            'cache/cache_stress_memcpy_2.cpp',
-            'L3_cache_920/llcstress.cpp',
-            'L3_cache_920/llc_randomized_load.cpp',
-            'L3_cache_920/llc_uniform_load.cpp',
-            'L3_cache_920/l3_execute.cpp',
+            'memory/cache/l2/neon_rot_ldr_at_top_rowmajor_k4gap_l2_128k.cpp',
+            'memory/cache/l2/neon_rot_ldr_at_top_rowmajor_k4gap_l2_256k.cpp',
+            'memory/cache/l2/neon_rot_ldr_at_top_rowmajor_k4gap_l2_512k.cpp',
+            'memory/cache/l2/neon_rot_ldr_at_top_rowmajor_k4bgap_l2_128k.cpp',
+            'memory/cache/l2/neon_rot_ldr_at_top_rowmajor_k4bgap_l2_256k.cpp',
+            'memory/cache/l2/neon_rot_ldr_at_top_rowmajor_k4bgap_l2_512k.cpp',
+            'memory/cache/l2/neon_rot_ldr_at_top_rowmajor_k7pattern_l2_128k.cpp',
+            'memory/cache/l2/neon_rot_ldr_at_top_rowmajor_k7pattern_l2_256k.cpp',
+            'memory/cache/l2/neon_rot_ldr_at_top_rowmajor_k7pattern_l2_512k.cpp',
+            'memory/cache/l2/neon_rot_ldr_at_top_rowmajor_k5far_l2_128k.cpp',
+            'memory/cache/l2/neon_rot_ldr_at_top_rowmajor_k5far_l2_256k.cpp',
+            'memory/cache/l2/neon_rot_ldr_at_top_rowmajor_k5far_l2_512k.cpp',
+            'memory/cache/l2/neon_rot_ldr_at_top_rowmajor_k5inter_rand_l2_128k.cpp',
+            'memory/cache/l2/neon_rot_ldr_at_top_rowmajor_k5inter_rand_l2_256k.cpp',
+            'memory/cache/l2/neon_rot_ldr_at_top_rowmajor_k5inter_rand_l2_512k.cpp',
+            'memory/cache/l2/neon_rot_ldr_at_top_rowmajor_k2pureload_l2_128k.cpp',
+            'memory/cache/l2/neon_rot_ldr_at_top_rowmajor_k2pureload_l2_256k.cpp',
+            'memory/cache/l2/neon_rot_ldr_at_top_rowmajor_k2pureload_l2_512k.cpp',
+            'memory/rotation/neon_rot_ldr_at_top_rowmajor_k5inter_rand.cpp',
+            'memory/rotation/neon_rot_ldr_at_top_rowmajor_k7pattern.cpp',
+            'memory/rotation/neon_rot_ldr_at_top_rowmajor_k3res.cpp',
+            'memory/forwarding/agu_stress_1src.cpp',
+            'memory/forwarding/agu_stress_store_only.cpp',
+            'memory/forwarding/agu_stress_unaligned.cpp',
+            'memory/cache/stress/cachebounce_sdc.cpp',
+            'memory/cache/stress/cache_stress_civac.cpp',
+            'memory/cache/stress/cache_stress_clflush_2.cpp',
+            'memory/cache/stress/cache_stress_memcpy_2.cpp',
+            'memory/cache/llc/llcstress.cpp',
+            'memory/cache/llc/llc_randomized_load.cpp',
+            'memory/cache/llc/llc_uniform_load.cpp',
+            'memory/cache/llc/l3_execute.cpp',
             # adaptive_l3_sdc (2026-11-18): adaptive_mem_sdc runtime
             # chassis (21-combo shm rotation: combat/test/verify, KEY/
             # MODE/TEST_SLICE/ORDER/COMBO/VERIFY/COVFILE env contract)
@@ -465,85 +427,85 @@ if host_machine.cpu_family() == 'aarch64'
             # directory).  NOTE: no .fracture_loop_count override in the
             # test — the rotation model relies on the framework's
             # default auto-fracture re-forking short-lived children.
-            'L3_cache_920/adaptive_l3_sdc.cpp',
-            'cache/flushed_memcpy.cpp',
-            'cache/flushed_memcpy_bis.cpp',
-            'cache/sfence.cpp',
-            'misc/core179_kernel_sdc_repro.cpp',
-            'memory/mem_disambig_alu.cpp',
-            'misc/movbe_dump_golden.cpp',
-            'misc/movbe_l1d_vs_l2.cpp',
-            'misc/movbe_str_multiload.cpp',
-            'misc/mrn_nuke_2src_add.cpp',
-            'misc/mrn_nuke_2src_alu.cpp',
-            'misc/mrn_nuke_2src_and.cpp',
-            'misc/mrn_nuke_2src_eor.cpp',
-            'misc/mrn_nuke_2src_sub.cpp',
-            'misc/mrn_nuke_3src_alu.cpp',
-            'misc/mrn_nuke_4src_alu.cpp',
-            'misc/mrn_nuke_dense.cpp',
-            'misc/mrn_nuke_recross.cpp',
-            'misc/mrn_pairs_2src_alu_keep8.cpp',
-            'misc/mrn_pairs_2src_alu.cpp',
-            'misc/mrn_reloaded_2src_alu.cpp',
-            'misc/mrn_rmw_diff_footprint.cpp',
-            'misc/mrn_rmw_diff_timing_probe.cpp',
-            'misc/mrn_rmw_fwd_vs_diff.cpp',
-            'misc/mrn_rmw_fwd_vs_l1d.cpp',
-            'misc/mrn_rmw_timing_probe.cpp',
-            'misc/movbe_l1d_variants.cpp',
-            'misc/neon_rot_1src.cpp',
-            'misc/neon_rot_fwd_probe.cpp',
-            'misc/neon_rot_ldr_at_top_dump.cpp',
-            'misc/neon_rot_ldr_at_top_ldr4.cpp',
-            'misc/neon_rot_ldr_at_top_ldr5.cpp',
-            'misc/neon_rot_ldr_at_top_lsqfill.cpp',
-            'misc/neon_rot_ldr_at_top_lsqfill_v2.cpp',
-            'misc/neon_rot_ldr_at_top_mla.cpp',
-            'misc/neon_rot_ldr_at_top_offdiag.cpp',
-            'misc/neon_rot_ldr_at_top_prefetch.cpp',
-            'misc/neon_rot_ldr_at_top_priv.cpp',
-            'misc/neon_rot_ldr_at_top_rfport.cpp',
-            'misc/neon_rot_ldr_at_top_rfport_v2.cpp',
-            'misc/neon_rot_ldr_at_top_robfill_np.cpp',
-            'misc/neon_rot_ldr_at_top_robfill.cpp',
-            'misc/neon_rot_ldr_at_top_rowmajor_dualcmp.cpp',
-            'misc/neon_rot_ldr_at_top_rowmajor_dump.cpp',
-            'misc/neon_rot_ldr_at_top_rowmajor_fp64_dump.cpp',
-            'misc/neon_rot_ldr_at_top_rowmajor_fp64_dup2.cpp',
-            'misc/neon_rot_ldr_at_top_rowmajor_fp64_dup3.cpp',
-            'misc/neon_rot_ldr_at_top_rowmajor_gps.cpp',
-            'misc/neon_rot_ldr_at_top_rowmajor_k2pureload.cpp',
-            'misc/neon_rot_ldr_at_top_rowmajor_k4bgap.cpp',
-            'misc/neon_rot_ldr_at_top_rowmajor_k4gap.cpp',
-            'misc/neon_rot_ldr_at_top_rowmajor_k5far.cpp',
-            'misc/neon_rot_ldr_at_top_rowmajor_scalar64.cpp',
-            'misc/neon_rot_ldr_at_top_rowmajor_str3_checkall.cpp',
-            'misc/neon_rot_ldr_at_top_str3.cpp',
-            'misc/neon_rot_ldr_at_top_str4_checkall.cpp',
-            'misc/neon_rot_ldr_at_top_str4.cpp',
-            'misc/neon_rot_ldr_at_top_sub.cpp',
-            'misc/neon_rot_ldr_at_top_tlbstress.cpp',
-            'misc/neon_rot_ldr_rand_thread.cpp',
-            'misc/neon_rot_ldp.cpp',
-            'misc/neon_rot_nop_gap.cpp',
-            'misc/neon_rot_stale_reload.cpp',
-            'misc/neon_rot_store_only.cpp',
-            'misc/neon_rot_u32x4.cpp',
-            'misc/neon_rot_u8x16.cpp',
-            'misc/probe_asm_fwd.cpp',
-            'misc/probe_alu_fwd.cpp',
-            'misc/sched_storm_baseline.cpp',
-            'misc/sched_storm_futex.cpp',
-            'misc/sched_storm_hybrid.cpp',
-            'misc/sched_storm_thread.cpp',
-            'misc/stress_fma.cpp',
-            'misc/stress_sub.cpp',
-            'misc/stress_xor.cpp',
+            'memory/cache/llc/adaptive_l3_sdc.cpp',
+            'memory/cache/stress/flushed_memcpy.cpp',
+            'memory/cache/stress/flushed_memcpy_bis.cpp',
+            'memory/ordering/sfence.cpp',
+            'platform/vmcore_repro/core179_kernel_sdc_repro.cpp',
+            'memory/forwarding/mem_disambig_alu.cpp',
+            'memory/byte_swap/movbe_dump_golden.cpp',
+            'memory/byte_swap/movbe_l1d_vs_l2.cpp',
+            'memory/byte_swap/movbe_str_multiload.cpp',
+            'memory/forwarding/mrn/mrn_nuke_2src_add.cpp',
+            'memory/forwarding/mrn/mrn_nuke_2src_alu.cpp',
+            'memory/forwarding/mrn/mrn_nuke_2src_and.cpp',
+            'memory/forwarding/mrn/mrn_nuke_2src_eor.cpp',
+            'memory/forwarding/mrn/mrn_nuke_2src_sub.cpp',
+            'memory/forwarding/mrn/mrn_nuke_3src_alu.cpp',
+            'memory/forwarding/mrn/mrn_nuke_4src_alu.cpp',
+            'memory/forwarding/mrn/mrn_nuke_dense.cpp',
+            'memory/forwarding/mrn/mrn_nuke_recross.cpp',
+            'memory/forwarding/mrn/mrn_pairs_2src_alu_keep8.cpp',
+            'memory/forwarding/mrn/mrn_pairs_2src_alu.cpp',
+            'memory/forwarding/mrn/mrn_reloaded_2src_alu.cpp',
+            'memory/forwarding/mrn/mrn_rmw_diff_footprint.cpp',
+            'memory/forwarding/mrn/mrn_rmw_diff_timing_probe.cpp',
+            'memory/forwarding/mrn/mrn_rmw_fwd_vs_diff.cpp',
+            'memory/forwarding/mrn/mrn_rmw_fwd_vs_l1d.cpp',
+            'memory/forwarding/mrn/mrn_rmw_timing_probe.cpp',
+            'memory/byte_swap/movbe_l1d_variants.cpp',
+            'memory/rotation/neon_rot_1src.cpp',
+            'memory/rotation/neon_rot_fwd_probe.cpp',
+            'memory/rotation/neon_rot_ldr_at_top_dump.cpp',
+            'memory/rotation/neon_rot_ldr_at_top_ldr4.cpp',
+            'memory/rotation/neon_rot_ldr_at_top_ldr5.cpp',
+            'memory/rotation/neon_rot_ldr_at_top_lsqfill.cpp',
+            'memory/rotation/neon_rot_ldr_at_top_lsqfill_v2.cpp',
+            'memory/rotation/neon_rot_ldr_at_top_mla.cpp',
+            'memory/rotation/neon_rot_ldr_at_top_offdiag.cpp',
+            'memory/rotation/neon_rot_ldr_at_top_prefetch.cpp',
+            'memory/rotation/neon_rot_ldr_at_top_priv.cpp',
+            'memory/rotation/neon_rot_ldr_at_top_rfport.cpp',
+            'memory/rotation/neon_rot_ldr_at_top_rfport_v2.cpp',
+            'memory/rotation/neon_rot_ldr_at_top_robfill_np.cpp',
+            'memory/rotation/neon_rot_ldr_at_top_robfill.cpp',
+            'memory/rotation/neon_rot_ldr_at_top_rowmajor_dualcmp.cpp',
+            'memory/rotation/neon_rot_ldr_at_top_rowmajor_dump.cpp',
+            'memory/rotation/neon_rot_ldr_at_top_rowmajor_fp64_dump.cpp',
+            'memory/rotation/neon_rot_ldr_at_top_rowmajor_fp64_dup2.cpp',
+            'memory/rotation/neon_rot_ldr_at_top_rowmajor_fp64_dup3.cpp',
+            'memory/rotation/neon_rot_ldr_at_top_rowmajor_gps.cpp',
+            'memory/rotation/neon_rot_ldr_at_top_rowmajor_k2pureload.cpp',
+            'memory/rotation/neon_rot_ldr_at_top_rowmajor_k4bgap.cpp',
+            'memory/rotation/neon_rot_ldr_at_top_rowmajor_k4gap.cpp',
+            'memory/rotation/neon_rot_ldr_at_top_rowmajor_k5far.cpp',
+            'memory/rotation/neon_rot_ldr_at_top_rowmajor_scalar64.cpp',
+            'memory/rotation/neon_rot_ldr_at_top_rowmajor_str3_checkall.cpp',
+            'memory/rotation/neon_rot_ldr_at_top_str3.cpp',
+            'memory/rotation/neon_rot_ldr_at_top_str4_checkall.cpp',
+            'memory/rotation/neon_rot_ldr_at_top_str4.cpp',
+            'memory/rotation/neon_rot_ldr_at_top_sub.cpp',
+            'memory/rotation/neon_rot_ldr_at_top_tlbstress.cpp',
+            'memory/rotation/neon_rot_ldr_rand_thread.cpp',
+            'memory/rotation/neon_rot_ldp.cpp',
+            'memory/rotation/neon_rot_nop_gap.cpp',
+            'memory/rotation/neon_rot_stale_reload.cpp',
+            'memory/rotation/neon_rot_store_only.cpp',
+            'memory/rotation/neon_rot_u32x4.cpp',
+            'memory/rotation/neon_rot_u8x16.cpp',
+            'memory/forwarding/probe_asm_fwd.cpp',
+            'memory/forwarding/probe_alu_fwd.cpp',
+            'platform/scheduler/sched_storm_baseline.cpp',
+            'platform/scheduler/sched_storm_futex.cpp',
+            'platform/scheduler/sched_storm_hybrid.cpp',
+            'platform/scheduler/sched_storm_thread.cpp',
+            'execution/fma/stress_fma.cpp',
+            'execution/integer/stress_sub.cpp',
+            'execution/integer/stress_xor.cpp',
             # Address-randomized carve variant: exclusive 16 KiB slots
             # allocated once at init, so no two regions can overlap
             # (issue #339 fix).
-            'misc/neon_rot_ldr_rand.cpp',
+            'memory/rotation/neon_rot_ldr_rand.cpp',
         )
     )
 endif
@@ -553,16 +515,16 @@ if framework_config.get('SANDSTONE_SSL_BUILD') == 1
         when : crypto_dep,
         if_true: files(
             # Tests that depends on openssl
-            'openssl/openssl_sha.cpp',
+            'crypto/openssl/openssl_sha.cpp',
             # SHA-3/SHAKE (Keccak) bit-diffusion SDC stress — same golden
             # copy/compute/verify pattern as openssl_sha, orthogonal
             # AND-XOR-rotate datapath vs SHA-2's additive chains.
-            'openssl/openssl_sha3.cpp',
+            'crypto/openssl/openssl_sha3.cpp',
             # SM3/SM4 Chinese national crypto (国密): SM3 digest (integer
             # mixing structure distinct from SHA-2/3) + SM4 block cipher
             # (own S-box/round function vs AES) — two new integer-path
             # phases; EVP golden encrypt/decrypt-roundtrip/digest pattern.
-            'openssl/openssl_sm3sm4.cpp',
+            'crypto/openssl/openssl_sm3sm4.cpp',
             # Intel IPSEC suite. On x86-64 the _sse/_avx/_avx512/_x86_64
             # variants gate on x86 arch constants via IPSEC_X86_GATE(); on
             # AArch64 the gate is dropped (the variants are all portable
@@ -570,59 +532,59 @@ if framework_config.get('SANDSTONE_SSL_BUILD') == 1
             # provider path, not test-source intrinsics), so every variant
             # builds on AArch64 and OpenSSL's own dispatch picks the aarch64
             # crypto backends. See docs/IPSEC_ARM64_PORTING_PROPOSAL.md.
-            'ipsec/3des_docsis/ipsec_3des_docsis_aes_cmac_avx512.cpp',
-            'ipsec/3des_docsis/ipsec_3des_docsis_aes_cmac_x86_64.cpp',
-            'ipsec/3des_docsis/ipsec_3des_docsis_aes_xcbc_avx512.cpp',
-            'ipsec/3des_docsis/ipsec_3des_docsis_aes_xcbc_x86_64.cpp',
-            'ipsec/3des_docsis/ipsec_3des_docsis_hmac_sha1_avx512.cpp',
-            'ipsec/3des_docsis/ipsec_3des_docsis_hmac_sha1_x86_64.cpp',
-            'ipsec/3des_docsis/ipsec_3des_docsis_hmac_sha224_avx512.cpp',
-            'ipsec/3des_docsis/ipsec_3des_docsis_hmac_sha224_x86_64.cpp',
-            'ipsec/3des_docsis/ipsec_3des_docsis_hmac_sha256_avx512.cpp',
-            'ipsec/3des_docsis/ipsec_3des_docsis_hmac_sha256_x86_64.cpp',
-            'ipsec/3des_docsis/ipsec_3des_docsis_hmac_sha384_avx512.cpp',
-            'ipsec/3des_docsis/ipsec_3des_docsis_hmac_sha384_x86_64.cpp',
-            'ipsec/3des_docsis/ipsec_3des_docsis_hmac_sha512_avx512.cpp',
-            'ipsec/3des_docsis/ipsec_3des_docsis_hmac_sha512_x86_64.cpp',
-            'ipsec/aes128_cbc/ipsec_aes128_cbc_aes_cmac_avx.cpp',
-            'ipsec/aes128_cbc/ipsec_aes128_cbc_aes_cmac_sse.cpp',
-            'ipsec/aes128_cbc/ipsec_aes128_cbc_hmac_sha1_avx.cpp',
-            'ipsec/aes128_cbc/ipsec_aes128_cbc_hmac_sha1_sse.cpp',
-            'ipsec/aes128_cbc/ipsec_aes128_cbc_sha2_224_avx.cpp',
-            'ipsec/aes128_cbc/ipsec_aes128_cbc_sha2_224_sse.cpp',
-            'ipsec/aes192_cbc/ipsec_aes192_cbc_sha2_384_avx.cpp',
-            'ipsec/aes192_cbc/ipsec_aes192_cbc_sha2_384_sse.cpp',
-            'ipsec/aes192_cbc/ipsec_aes192_cbc_sha2_512_avx.cpp',
-            'ipsec/aes192_cbc/ipsec_aes192_cbc_sha2_512_sse.cpp',
-            'ipsec/aes192_cbc/ipsec_aes192_cbc_xcbc_96_avx.cpp',
-            'ipsec/aes192_cbc/ipsec_aes192_cbc_xcbc_96_sse.cpp',
-            'ipsec/aes192_ctr/ipsec_aes192_ctr_hmac_sha1_avx.cpp',
-            'ipsec/aes192_ctr/ipsec_aes192_ctr_hmac_sha1_sse.cpp',
-            'ipsec/aes192_ctr/ipsec_aes192_ctr_hmac_sha224_avx.cpp',
-            'ipsec/aes192_ctr/ipsec_aes192_ctr_hmac_sha224_sse.cpp',
-            'ipsec/aes192_ctr/ipsec_aes192_ctr_hmac_sha256_avx.cpp',
-            'ipsec/aes192_ctr/ipsec_aes192_ctr_hmac_sha256_sse.cpp',
-            'ipsec/aes192_ctr/ipsec_aes192_ctr_hmac_sha384_avx.cpp',
-            'ipsec/aes192_ctr/ipsec_aes192_ctr_hmac_sha384_sse.cpp',
-            'ipsec/aes192_ctr/ipsec_aes192_ctr_hmac_sha512_avx.cpp',
-            'ipsec/aes192_ctr/ipsec_aes192_ctr_hmac_sha512_sse.cpp',
-            'ipsec/aes192_ctr/ipsec_aes192_ctr_xcbc_avx.cpp',
-            'ipsec/aes192_ctr/ipsec_aes192_ctr_xcbc_sse.cpp',
-            'ipsec/aes192_gcm/ipsec_aes192_gcm_avx512.cpp',
-            'ipsec/aes192_gcm/ipsec_aes192_gcm_avx.cpp',
-            'ipsec/aes192_gcm/ipsec_aes192_gcm_sse.cpp',
-            'ipsec/aes256_cbc/ipsec_aes256_cbc_hmac_sha1_avx.cpp',
-            'ipsec/aes256_cbc/ipsec_aes256_cbc_hmac_sha1_sse.cpp',
-            'ipsec/aes256_cbc/ipsec_aes256_cbc_sha2_224_avx.cpp',
-            'ipsec/aes256_cbc/ipsec_aes256_cbc_sha2_224_sse.cpp',
-            'ipsec/aes256_cbc/ipsec_aes256_cbc_sha2_256_avx.cpp',
+            'crypto/ipsec/3des_docsis/ipsec_3des_docsis_aes_cmac_avx512.cpp',
+            'crypto/ipsec/3des_docsis/ipsec_3des_docsis_aes_cmac_x86_64.cpp',
+            'crypto/ipsec/3des_docsis/ipsec_3des_docsis_aes_xcbc_avx512.cpp',
+            'crypto/ipsec/3des_docsis/ipsec_3des_docsis_aes_xcbc_x86_64.cpp',
+            'crypto/ipsec/3des_docsis/ipsec_3des_docsis_hmac_sha1_avx512.cpp',
+            'crypto/ipsec/3des_docsis/ipsec_3des_docsis_hmac_sha1_x86_64.cpp',
+            'crypto/ipsec/3des_docsis/ipsec_3des_docsis_hmac_sha224_avx512.cpp',
+            'crypto/ipsec/3des_docsis/ipsec_3des_docsis_hmac_sha224_x86_64.cpp',
+            'crypto/ipsec/3des_docsis/ipsec_3des_docsis_hmac_sha256_avx512.cpp',
+            'crypto/ipsec/3des_docsis/ipsec_3des_docsis_hmac_sha256_x86_64.cpp',
+            'crypto/ipsec/3des_docsis/ipsec_3des_docsis_hmac_sha384_avx512.cpp',
+            'crypto/ipsec/3des_docsis/ipsec_3des_docsis_hmac_sha384_x86_64.cpp',
+            'crypto/ipsec/3des_docsis/ipsec_3des_docsis_hmac_sha512_avx512.cpp',
+            'crypto/ipsec/3des_docsis/ipsec_3des_docsis_hmac_sha512_x86_64.cpp',
+            'crypto/ipsec/aes128_cbc/ipsec_aes128_cbc_aes_cmac_avx.cpp',
+            'crypto/ipsec/aes128_cbc/ipsec_aes128_cbc_aes_cmac_sse.cpp',
+            'crypto/ipsec/aes128_cbc/ipsec_aes128_cbc_hmac_sha1_avx.cpp',
+            'crypto/ipsec/aes128_cbc/ipsec_aes128_cbc_hmac_sha1_sse.cpp',
+            'crypto/ipsec/aes128_cbc/ipsec_aes128_cbc_sha2_224_avx.cpp',
+            'crypto/ipsec/aes128_cbc/ipsec_aes128_cbc_sha2_224_sse.cpp',
+            'crypto/ipsec/aes192_cbc/ipsec_aes192_cbc_sha2_384_avx.cpp',
+            'crypto/ipsec/aes192_cbc/ipsec_aes192_cbc_sha2_384_sse.cpp',
+            'crypto/ipsec/aes192_cbc/ipsec_aes192_cbc_sha2_512_avx.cpp',
+            'crypto/ipsec/aes192_cbc/ipsec_aes192_cbc_sha2_512_sse.cpp',
+            'crypto/ipsec/aes192_cbc/ipsec_aes192_cbc_xcbc_96_avx.cpp',
+            'crypto/ipsec/aes192_cbc/ipsec_aes192_cbc_xcbc_96_sse.cpp',
+            'crypto/ipsec/aes192_ctr/ipsec_aes192_ctr_hmac_sha1_avx.cpp',
+            'crypto/ipsec/aes192_ctr/ipsec_aes192_ctr_hmac_sha1_sse.cpp',
+            'crypto/ipsec/aes192_ctr/ipsec_aes192_ctr_hmac_sha224_avx.cpp',
+            'crypto/ipsec/aes192_ctr/ipsec_aes192_ctr_hmac_sha224_sse.cpp',
+            'crypto/ipsec/aes192_ctr/ipsec_aes192_ctr_hmac_sha256_avx.cpp',
+            'crypto/ipsec/aes192_ctr/ipsec_aes192_ctr_hmac_sha256_sse.cpp',
+            'crypto/ipsec/aes192_ctr/ipsec_aes192_ctr_hmac_sha384_avx.cpp',
+            'crypto/ipsec/aes192_ctr/ipsec_aes192_ctr_hmac_sha384_sse.cpp',
+            'crypto/ipsec/aes192_ctr/ipsec_aes192_ctr_hmac_sha512_avx.cpp',
+            'crypto/ipsec/aes192_ctr/ipsec_aes192_ctr_hmac_sha512_sse.cpp',
+            'crypto/ipsec/aes192_ctr/ipsec_aes192_ctr_xcbc_avx.cpp',
+            'crypto/ipsec/aes192_ctr/ipsec_aes192_ctr_xcbc_sse.cpp',
+            'crypto/ipsec/aes192_gcm/ipsec_aes192_gcm_avx512.cpp',
+            'crypto/ipsec/aes192_gcm/ipsec_aes192_gcm_avx.cpp',
+            'crypto/ipsec/aes192_gcm/ipsec_aes192_gcm_sse.cpp',
+            'crypto/ipsec/aes256_cbc/ipsec_aes256_cbc_hmac_sha1_avx.cpp',
+            'crypto/ipsec/aes256_cbc/ipsec_aes256_cbc_hmac_sha1_sse.cpp',
+            'crypto/ipsec/aes256_cbc/ipsec_aes256_cbc_sha2_224_avx.cpp',
+            'crypto/ipsec/aes256_cbc/ipsec_aes256_cbc_sha2_224_sse.cpp',
+            'crypto/ipsec/aes256_cbc/ipsec_aes256_cbc_sha2_256_avx.cpp',
         )
     )
 elif target_machine.system() == 'windows'
     tests_set_base.add(
         files(
             # Print skip in windows
-            'openssl/openssl_sha.cpp',
+            'crypto/openssl/openssl_sha.cpp',
         )
     )
 endif
@@ -646,23 +608,23 @@ endif
 tests_set_base.add(
     when : eigen3_dep,
     if_true : files(
-        'eigen_gemm/double14.cpp',
-        'eigen_gemm/gemm_cdouble_dynamic_square.cpp',
-        'eigen_gemm/gemm_cdouble_dynamic_square_dump.cpp',
-        'eigen_gemm/gemm_double_ab_split.cpp',
-        'eigen_gemm/gemm_double_dynamic_square.cpp',
-        'eigen_gemm/gemm_double_dynamic_square_dump.cpp',
-        'eigen_gemm/gemm_float_dynamic_square.cpp',
-        'eigen_gemm/gemm_float_dynamic_square_dump.cpp',
-        'eigen_sparse/eigen_sparse.cpp',
-        'eigen_svd/svd.cpp',
-        'eigen_svd/svd_cdouble_noavx512.cpp',
-        'eigen_svd/svd_double.cpp',
-        'eigen_svd/svd_fvectors.cpp',
-        'eigen_svd_jacobi/svd.cpp',
-        'eigen_svd_jacobi/svd_cdouble.cpp',
-        'eigen_svd_jacobi/svd_double.cpp',
-        'eigen_svd_jacobi/svd_fvectors.cpp',
+        'numerics/eigen/gemm/double14.cpp',
+        'numerics/eigen/gemm/gemm_cdouble_dynamic_square.cpp',
+        'numerics/eigen/gemm/gemm_cdouble_dynamic_square_dump.cpp',
+        'numerics/eigen/gemm/gemm_double_ab_split.cpp',
+        'numerics/eigen/gemm/gemm_double_dynamic_square.cpp',
+        'numerics/eigen/gemm/gemm_double_dynamic_square_dump.cpp',
+        'numerics/eigen/gemm/gemm_float_dynamic_square.cpp',
+        'numerics/eigen/gemm/gemm_float_dynamic_square_dump.cpp',
+        'numerics/eigen/sparse/eigen_sparse.cpp',
+        'numerics/eigen/svd/svd.cpp',
+        'numerics/eigen/svd/svd_cdouble_noavx512.cpp',
+        'numerics/eigen/svd/svd_double.cpp',
+        'numerics/eigen/svd/svd_fvectors.cpp',
+        'numerics/eigen/jacobi/svd.cpp',
+        'numerics/eigen/jacobi/svd_cdouble.cpp',
+        'numerics/eigen/jacobi/svd_double.cpp',
+        'numerics/eigen/jacobi/svd_fvectors.cpp',
     )
 )
 
@@ -673,7 +635,7 @@ if host_machine.cpu_family() != 'x86_64'
     tests_set_base.add(
         when : eigen3_dep,
         if_true : files(
-            'eigen_svd/svd_cdouble.cpp',
+            'numerics/eigen/svd/svd_cdouble.cpp',
         )
     )
 endif
@@ -681,7 +643,7 @@ endif
 tests_set_skx.add(
     when : eigen3_dep,
     if_true : files(
-        'eigen_svd/svd_cdouble.cpp',
+        'numerics/eigen/svd/svd_cdouble.cpp',
     )
 )
 
@@ -710,39 +672,39 @@ tests_set_skx.add(
 tests_set_sve.add(
     when : eigen3_dep,
     if_true : files(
-        'eigen_gemm/gemm_double_max_arm.cpp',
-        'eigen_gemm/gemm_double_max_arm_sve2.cpp',
-        'eigen_gemm/gemm_double_dynamic_square_sve.cpp',
-        'eigen_gemm/gemm_double_dynamic_square_sve2.cpp',
-        'eigen_gemm/gemm_float_dynamic_square_sve.cpp',
-        'eigen_gemm/gemm_float_dynamic_square_sve2.cpp',
-        'eigen_gemm/gemm_cdouble_dynamic_square_sve.cpp',
-        'eigen_gemm/gemm_cdouble_dynamic_square_sve2.cpp',
-        'eigen_gemm/gemm_double14_sve.cpp',
-        'eigen_gemm/gemm_double14_sve2.cpp',
-        'eigen_svd/svd_cdouble_sve.cpp',
-        'eigen_svd/svd_cdouble_sve2.cpp',
-        'eigen_svd/svd_double_sve.cpp',
-        'eigen_svd/svd_double_sve2.cpp',
-        'eigen_svd/svd_double2_sve.cpp',
-        'eigen_svd/svd_double2_sve2.cpp',
-        'eigen_svd/svd_float_sve.cpp',
-        'eigen_svd/svd_float_sve2.cpp',
-        'eigen_svd/svd_fvectors_sve.cpp',
-        'eigen_svd/svd_fvectors_sve2.cpp',
-        'eigen_svd_jacobi/svd_cdouble_sve.cpp',
-        'eigen_svd_jacobi/svd_cdouble_sve2.cpp',
-        'eigen_svd_jacobi/svd_double_sve.cpp',
-        'eigen_svd_jacobi/svd_double_sve2.cpp',
-        'eigen_svd_jacobi/svd_float_sve.cpp',
-        'eigen_svd_jacobi/svd_float_sve2.cpp',
-        'eigen_svd_jacobi/svd_fvectors_sve.cpp',
-        'eigen_svd_jacobi/svd_fvectors_sve2.cpp',
+        'numerics/eigen/gemm/gemm_double_max_arm.cpp',
+        'numerics/eigen/gemm/gemm_double_max_arm_sve2.cpp',
+        'numerics/eigen/gemm/gemm_double_dynamic_square_sve.cpp',
+        'numerics/eigen/gemm/gemm_double_dynamic_square_sve2.cpp',
+        'numerics/eigen/gemm/gemm_float_dynamic_square_sve.cpp',
+        'numerics/eigen/gemm/gemm_float_dynamic_square_sve2.cpp',
+        'numerics/eigen/gemm/gemm_cdouble_dynamic_square_sve.cpp',
+        'numerics/eigen/gemm/gemm_cdouble_dynamic_square_sve2.cpp',
+        'numerics/eigen/gemm/gemm_double14_sve.cpp',
+        'numerics/eigen/gemm/gemm_double14_sve2.cpp',
+        'numerics/eigen/svd/svd_cdouble_sve.cpp',
+        'numerics/eigen/svd/svd_cdouble_sve2.cpp',
+        'numerics/eigen/svd/svd_double_sve.cpp',
+        'numerics/eigen/svd/svd_double_sve2.cpp',
+        'numerics/eigen/svd/svd_double2_sve.cpp',
+        'numerics/eigen/svd/svd_double2_sve2.cpp',
+        'numerics/eigen/svd/svd_float_sve.cpp',
+        'numerics/eigen/svd/svd_float_sve2.cpp',
+        'numerics/eigen/svd/svd_fvectors_sve.cpp',
+        'numerics/eigen/svd/svd_fvectors_sve2.cpp',
+        'numerics/eigen/jacobi/svd_cdouble_sve.cpp',
+        'numerics/eigen/jacobi/svd_cdouble_sve2.cpp',
+        'numerics/eigen/jacobi/svd_double_sve.cpp',
+        'numerics/eigen/jacobi/svd_double_sve2.cpp',
+        'numerics/eigen/jacobi/svd_float_sve.cpp',
+        'numerics/eigen/jacobi/svd_float_sve2.cpp',
+        'numerics/eigen/jacobi/svd_fvectors_sve.cpp',
+        'numerics/eigen/jacobi/svd_fvectors_sve2.cpp',
     )
 )
 
 # ARM64-only SVE SDC probes: SVE/SVE2 ports of the core-179 NEON attribution
-# family (tests/cpu/misc/neon_rot_ldr_at_top*.cpp). All-VL Phase 2 P5 —
+# family (tests/cpu/memory/rotation/neon_rot_ldr_at_top*.cpp). All-VL Phase 2 P5 —
 # the migration the previous comment here scheduled is DONE: they compile
 # in the dedicated true-VLA tests_sve_vla library
 # (-march=armv8.2-a+sve, NO -msve-vector-bits), so the sizeless types
@@ -771,7 +733,7 @@ zstd_dep = dependency('libzstd', static : dep_static)
 tests_set_base.add(
     when : zstd_dep,
     if_true : files(
-        'zstd/test.c',
+        'codecs/zstd/test.c',
     )
 )
 
@@ -779,12 +741,12 @@ zlib_dep = dependency('zlib', static : dep_static)
 tests_set_base.add(
     when : zlib_dep,
     if_true : files(
-        'zlib/fuzz.c',
-        'zlib/test.c',
+        'codecs/zlib/fuzz.c',
+        'codecs/zlib/test.c',
     )
 )
 
-# CRC test suite (15 tests, tests/cpu/crc/). Three groups:
+# CRC test suite (15 tests, tests/cpu/codecs/crc/). Three groups:
 #  - zpclmul / zpclmul_rep: CRC-32 folded over NEON PMULL/PMULL2
 #    carry-less multiplication on aarch64 (DUT, structure after
 #    libdeflate's crc32_arm_pmullx4, function-level target("+crypto")
@@ -802,8 +764,8 @@ tests_set_base.add(
 tests_set_base.add(
     when : zlib_dep,
     if_true : files(
-        'crc/zpclmul.cpp',
-        'crc/zpclmul_rep.cpp',
+        'codecs/crc/zpclmul.cpp',
+        'codecs/crc/zpclmul_rep.cpp',
     )
 )
 
@@ -834,11 +796,11 @@ if host_machine.cpu_family() == 'aarch64' and run_command('test', '-f',
     tests_set_base.add(
         when : openblas_dep,
         if_true : files(
-            'openblas_gemm/dgemm.cpp',
-            'openblas_gemm/sgemm.cpp',
-            'openblas_gemm/zgemm.cpp',
-            'openblas_gemm/cgemm.cpp',
-            'openblas_gemm/lu.cpp',
+            'numerics/openblas/dgemm.cpp',
+            'numerics/openblas/sgemm.cpp',
+            'numerics/openblas/zgemm.cpp',
+            'numerics/openblas/cgemm.cpp',
+            'numerics/openblas/lu.cpp',
         )
     )
 else
@@ -870,7 +832,7 @@ if host_machine.cpu_family() == 'aarch64' and run_command('test', '-f',
     tests_set_base.add(
         when : sleef_dep,
         if_true : files(
-            'sleef/sleef_neon.cpp',
+            'numerics/sleef/sleef_neon.cpp',
         )
     )
     # SVE variant goes into the dedicated true-VLA tests_sve_vla static
@@ -884,7 +846,7 @@ if host_machine.cpu_family() == 'aarch64' and run_command('test', '-f',
     tests_set_sve_vla.add(
         when : sleef_dep,
         if_true : files(
-            'sleef/sleef_sve.cpp',
+            'numerics/sleef/sleef_sve.cpp',
         )
     )
 else
@@ -915,7 +877,7 @@ if host_machine.cpu_family() == 'aarch64' and run_command('test', '-f',
     tests_set_base.add(
         when : pocketfft_dep,
         if_true : [
-            files('pocketfft/fft.cpp'),
+            files('numerics/pocketfft/fft.cpp'),
             pocketfft_files,
         ]
     )
@@ -936,16 +898,16 @@ endif
 # (no vacuous pass).
 tests_set_base.add(
     files(
-        'gather/gather_f32.cpp',
-        'gather/gather_f64.cpp',
-        'gather/gather_i32.cpp',
-        'gather/gather_i64.cpp',
-        'gather/gatherscatter_f32.cpp',
-        'gather/gatherscatter_f64.cpp',
-        'gather/gatherscatter_i32.cpp',
-        'gather/gatherscatter_i64.cpp',
-        'gather/gatherscatterpd.cpp',
-        'gather/gatherscatterps.cpp',
+        'memory/gather/gather_f32.cpp',
+        'memory/gather/gather_f64.cpp',
+        'memory/gather/gather_i32.cpp',
+        'memory/gather/gather_i64.cpp',
+        'memory/gather/gatherscatter_f32.cpp',
+        'memory/gather/gatherscatter_f64.cpp',
+        'memory/gather/gatherscatter_i32.cpp',
+        'memory/gather/gatherscatter_i64.cpp',
+        'memory/gather/gatherscatterpd.cpp',
+        'memory/gather/gatherscatterps.cpp',
     )
 )
 
@@ -964,24 +926,24 @@ tests_set_base.add(
 # caught, unlike the tolerance-based comparison in fma.cpp / fma_patterns_*).
 tests_set_base.add(
     files(
-        'fma/fma.cpp',
+        'execution/fma/fma.cpp',
         # FPCR rounding-mode x FZ cartesian (NEON): the rounding network is
         # a distinct FPU silicon region the rest of the suite exercises
         # only at the reset default. Same-mode fesetround golden, software
         # FZ flush mirror, per-mode tie liveness assertion, FPCR
         # save/restore discipline. Runs on ANY aarch64 (no SVE needed).
-        'fma/fpcr_rounding_cartesian_arm.cpp',
-        'fma/fma_patterns_avx512_pd.cpp',
-        'fma/fma_patterns_avx512_ps.cpp',
-        'fma/fma_tail_avx2.cpp',
-        'fma/fma_tail_avx512.cpp',
-        'fma/fmatail_avx2.cpp',
-        'fma/fmatail_avx512.cpp',
-        'fma/fmatail_double_nested_avx2.cpp',
-        'fma/fmatail_double_nested_avx512.cpp',
-        'fma/fmatail_nested_avx2.cpp',
-        'fma/fmatail_nested_avx512.cpp',
-        'fma/fpu_special_values.cpp',
+        'execution/fma/fpcr_rounding_cartesian_arm.cpp',
+        'execution/fma/fma_patterns_avx512_pd.cpp',
+        'execution/fma/fma_patterns_avx512_ps.cpp',
+        'execution/fma/fma_tail_avx2.cpp',
+        'execution/fma/fma_tail_avx512.cpp',
+        'execution/fma/fmatail_avx2.cpp',
+        'execution/fma/fmatail_avx512.cpp',
+        'execution/fma/fmatail_double_nested_avx2.cpp',
+        'execution/fma/fmatail_double_nested_avx512.cpp',
+        'execution/fma/fmatail_nested_avx2.cpp',
+        'execution/fma/fmatail_nested_avx512.cpp',
+        'execution/fma/fpu_special_values.cpp',
     )
 )
 
@@ -992,23 +954,23 @@ tests_set_base.add(
 # file, so the whole set builds unconditionally on tests_set_base.
 tests_set_base.add(
     files(
-        'spinlock/spinlock_array.cpp',
-        'spinlock/spinlock_bank.cpp',
-        'spinlock/spinlock_crosses_cacheline.cpp',
-        'spinlock/spinlock_cross_socket.cpp',
-        'spinlock/spinlock_mini.cpp',
-        'spinlock/spinlock_randomsweep.cpp',
-        'spinlock/spinlock_rmw_cmpxchg.cpp',
-        'spinlock/spinlock_rmw_cmpxchg_pause.cpp',
-        'spinlock/spinlock_rmw_xchg.cpp',
-        'spinlock/spinlock_rmw_xchg_pause.cpp',
-        'spinlock/spinlock_same_core.cpp',
-        'spinlock/spinlock_stress.cpp',
-        'spinlock/spinlock_stress_bts.cpp',
-        'spinlock/spinlock_stress_cmpxchg.cpp',
-        'spinlock/spinlock_stress_cmpxchg16b.cpp',
-        'spinlock/spinlock_stress_cmpxchg_even_odd.cpp',
-        'spinlock/spinlock_with_hle.cpp',
+        'synchronization/spinlocks/spinlock_array.cpp',
+        'synchronization/spinlocks/spinlock_bank.cpp',
+        'synchronization/spinlocks/spinlock_crosses_cacheline.cpp',
+        'synchronization/spinlocks/spinlock_cross_socket.cpp',
+        'synchronization/spinlocks/spinlock_mini.cpp',
+        'synchronization/spinlocks/spinlock_randomsweep.cpp',
+        'synchronization/spinlocks/spinlock_rmw_cmpxchg.cpp',
+        'synchronization/spinlocks/spinlock_rmw_cmpxchg_pause.cpp',
+        'synchronization/spinlocks/spinlock_rmw_xchg.cpp',
+        'synchronization/spinlocks/spinlock_rmw_xchg_pause.cpp',
+        'synchronization/spinlocks/spinlock_same_core.cpp',
+        'synchronization/spinlocks/spinlock_stress.cpp',
+        'synchronization/spinlocks/spinlock_stress_bts.cpp',
+        'synchronization/spinlocks/spinlock_stress_cmpxchg.cpp',
+        'synchronization/spinlocks/spinlock_stress_cmpxchg16b.cpp',
+        'synchronization/spinlocks/spinlock_stress_cmpxchg_even_odd.cpp',
+        'synchronization/spinlocks/spinlock_with_hle.cpp',
     )
 )
 
@@ -1018,7 +980,7 @@ tests_set_base.add(
 if host_machine.cpu_family() == 'aarch64'
     tests_set_base.add(
         files(
-            'spinlock/spinlock_unaligned.cpp',
+            'synchronization/spinlocks/spinlock_unaligned.cpp',
         )
     )
 endif
@@ -1036,14 +998,14 @@ endif
 if host_machine.cpu_family() == 'aarch64'
     tests_set_base.add(
         files(
-            'spinlock_add/spinlock_add_neon.cpp',
-            'spinlock_add/spinlock_stale_read.cpp',
-            'spinlock_add/spinlock_stale_read_xchg.cpp',
+            'synchronization/spinlocks/spinlock_add_neon.cpp',
+            'synchronization/spinlocks/spinlock_stale_read.cpp',
+            'synchronization/spinlocks/spinlock_stale_read_xchg.cpp',
         )
     )
 endif
 
-# vmcore_repro/ —— 基于 /home/sdc/wangxu/qiling-vmcore 现网鲲鹏 920 vmcore
+# platform/vmcore_repro/ —— 基于 /home/sdc/wangxu/qiling-vmcore 现网鲲鹏 920 vmcore
 # 病机解剖新增的 5 项差分/内核等价复现测试：
 #   - qspinlock_lse_coherence / qspinlock_llsc_coherence：32-bit qspinlock
 #     混合位宽（1B/2B/4B）与 MCS qnode 一致性差分（Case 2/3/13 孤立 waiter & 幽灵锁）
@@ -1057,16 +1019,16 @@ endif
 if host_machine.cpu_family() == 'aarch64'
     tests_set_base.add(
         files(
-            'vmcore_repro/qspinlock_lse_coherence.cpp',
-            'vmcore_repro/qspinlock_llsc_coherence.cpp',
-            'vmcore_repro/sched_rq_curr_coherence.cpp',
-            'vmcore_repro/cfs_rbtree_list_coherence.cpp',
-            'vmcore_repro/kernel_sched_qspin_repro.cpp',
+            'platform/vmcore_repro/qspinlock_lse_coherence.cpp',
+            'platform/vmcore_repro/qspinlock_llsc_coherence.cpp',
+            'platform/vmcore_repro/sched_rq_curr_coherence.cpp',
+            'platform/vmcore_repro/cfs_rbtree_list_coherence.cpp',
+            'platform/vmcore_repro/kernel_sched_qspin_repro.cpp',
         )
     )
 endif
 
-# neon_memcpy_cache/（原 arm_add/，2026-11-19 目录改名）—— 2026-11-02 用户规格 10 测试中查重后落地的 7 个（3 个已存在
+# 访存顺序与缓存压力探针。 2026-11-02 用户规格 10 测试中查重后落地的 7 个（3 个已存在
 # 不重复实现：atomic_simd_128/256_unaligned、spinlock_unaligned）。
 # A 组 5 个 = str 失效故障报告五维探针（跨域写可见性 / 三层回读丢写 /
 # 锁+屏障路径丢写 / 低占空比跨 die / 高密度多宽度 str 批）；B 组 2 个 =
@@ -1076,44 +1038,44 @@ endif
 if host_machine.cpu_family() == 'aarch64'
     tests_set_base.add(
         files(
-            'neon_memcpy_cache/store_visibility_cross_class.cpp',
-            'neon_memcpy_cache/store_lost_write_detect.cpp',
-            'neon_memcpy_cache/barrier_after_lock_store.cpp',
-            'neon_memcpy_cache/low_load_cache_pressure.cpp',
-            'neon_memcpy_cache/str_instruction_stress.cpp',
-            'neon_memcpy_cache/cache_stress_clflush.cpp',
-            'neon_memcpy_cache/cache_stress_memcpy.cpp',
-            'neon_memcpy_cache/cache_stress_clflush_2_neon.cpp',
-            'neon_memcpy_cache/cache_stress_memcpy_2_neon.cpp',
-            'neon_memcpy_cache/flushed_memcpy_neon.cpp',
-            'neon_memcpy_cache/flushed_memcpy_bis_neon.cpp',
-            'L3_cache_920/llcstress_ddr_256m_neon.cpp',
-            'L3_cache_920/llc_randomized_load_neon.cpp',
-            'L3_cache_920/llc_uniform_load_neon.cpp',
-            'L3_cache_920/l3_execute_neon.cpp',
-            'neon_memcpy_cache/sfence_neon.cpp',
-            'neon_memcpy_cache/store_visibility_cross_class_neon.cpp',
-            'neon_memcpy_cache/store_lost_write_detect_neon.cpp',
-            'neon_memcpy_cache/barrier_after_lock_store_neon.cpp',
-            'neon_memcpy_cache/barrier_after_lock_store_neon_2.cpp',
-            'neon_memcpy_cache/low_load_cache_pressure_neon.cpp',
-            'neon_memcpy_cache/str_instruction_stress_neon.cpp',
-            'neon_memcpy_cache/cache_stress_clflush_neon.cpp',
-            'neon_memcpy_cache/cache_stress_memcpy_neon.cpp',
-            'neon_memcpy_cache/cachebounce_neon.cpp',
-            'neon_memcpy_cache/mem_disambiguation_neon.cpp',
-            'neon_memcpy_cache/mem_disambig_alu_neon.cpp',
-            'neon_memcpy_cache/mfence_neon.cpp',
-            'neon_memcpy_cache/mfence_pure_neon.cpp',
-            'neon_memcpy_cache/memcpy0_neon.cpp',
-            'neon_memcpy_cache/memcpy1_neon.cpp',
-            'neon_memcpy_cache/memcpy2_neon.cpp',
-            'neon_memcpy_cache/memcpy_l1d_size_neon.cpp',
-            'neon_memcpy_cache/memcpy_l2_cache_size_neon.cpp',
-            'L3_cache_920/memcpy_l3_cache_size_neon.cpp',
-            'neon_memcpy_cache/memcpy_sem_neon.cpp',
-            'neon_memcpy_cache/memcpy_shuffle_neon.cpp',
-            'neon_memcpy_cache/memcpy_shuffle_v2_neon.cpp',
+            'memory/ordering/store_visibility_cross_class.cpp',
+            'memory/ordering/store_lost_write_detect.cpp',
+            'memory/ordering/barrier_after_lock_store.cpp',
+            'memory/cache/stress/low_load_cache_pressure.cpp',
+            'memory/ordering/str_instruction_stress.cpp',
+            'memory/cache/stress/cache_stress_clflush.cpp',
+            'memory/cache/stress/cache_stress_memcpy.cpp',
+            'memory/cache/stress/cache_stress_clflush_2_neon.cpp',
+            'memory/cache/stress/cache_stress_memcpy_2_neon.cpp',
+            'memory/cache/stress/flushed_memcpy_neon.cpp',
+            'memory/cache/stress/flushed_memcpy_bis_neon.cpp',
+            'memory/cache/llc/llcstress_ddr_256m_neon.cpp',
+            'memory/cache/llc/llc_randomized_load_neon.cpp',
+            'memory/cache/llc/llc_uniform_load_neon.cpp',
+            'memory/cache/llc/l3_execute_neon.cpp',
+            'memory/ordering/sfence_neon.cpp',
+            'memory/ordering/store_visibility_cross_class_neon.cpp',
+            'memory/ordering/store_lost_write_detect_neon.cpp',
+            'memory/ordering/barrier_after_lock_store_neon.cpp',
+            'memory/ordering/barrier_after_lock_store_neon_2.cpp',
+            'memory/cache/stress/low_load_cache_pressure_neon.cpp',
+            'memory/ordering/str_instruction_stress_neon.cpp',
+            'memory/cache/stress/cache_stress_clflush_neon.cpp',
+            'memory/cache/stress/cache_stress_memcpy_neon.cpp',
+            'memory/cache/stress/cachebounce_neon.cpp',
+            'memory/forwarding/mem_disambiguation_neon.cpp',
+            'memory/forwarding/mem_disambig_alu_neon.cpp',
+            'memory/ordering/mfence_neon.cpp',
+            'memory/ordering/mfence_pure_neon.cpp',
+            'memory/copy/memcpy0_neon.cpp',
+            'memory/copy/memcpy1_neon.cpp',
+            'memory/copy/memcpy2_neon.cpp',
+            'memory/copy/memcpy_l1d_size_neon.cpp',
+            'memory/copy/memcpy_l2_cache_size_neon.cpp',
+            'memory/cache/llc/memcpy_l3_cache_size_neon.cpp',
+            'memory/copy/memcpy_sem_neon.cpp',
+            'memory/copy/memcpy_shuffle_neon.cpp',
+            'memory/copy/memcpy_shuffle_v2_neon.cpp',
         )
     )
 endif
@@ -1134,13 +1096,13 @@ endif
 # arches unconditionally.
 tests_set_base.add(
     files(
-        'jit/move_elimination_8_jit.cpp',
-        'jit/move_elimination_jit.cpp',
-        'jit/part_store_fwd_jit.cpp',
-        'jit/move_elimination_vec_evex_jit.cpp',
-        'jit/zero_control_vec_sse_jit.cpp',
-        'jit/zero_control_vec_evex_jit.cpp',
-        'jit/zero_control_vec_vex_jit.cpp',
+        'execution/jit/move_elimination_8_jit.cpp',
+        'execution/jit/move_elimination_jit.cpp',
+        'execution/jit/part_store_fwd_jit.cpp',
+        'execution/jit/move_elimination_vec_evex_jit.cpp',
+        'execution/jit/zero_control_vec_sse_jit.cpp',
+        'execution/jit/zero_control_vec_evex_jit.cpp',
+        'execution/jit/zero_control_vec_vex_jit.cpp',
     )
 )
 
@@ -1152,16 +1114,16 @@ tests_set_base.add(
 # adcx/adcxlong are ARM64-native and are the point of those tests.
 tests_set_base.add(
     files(
-        'arithmetic/adcx.cpp',
-        'arithmetic/adcx_adox_interleaved.cpp',
-        'arithmetic/adcxlong.cpp',
-        'arithmetic/adox.cpp',
+        'execution/integer/adcx.cpp',
+        'execution/integer/adcx_adox_interleaved.cpp',
+        'execution/integer/adcxlong.cpp',
+        'execution/integer/adox.cpp',
     )
 )
 
 # isa-l (libisal) tests — 11 total.
-#  - crc/isal_*.cpp (10): CRC functions.
-#  - isa-l/igzip.cpp: igzip deflate/inflate round-trip SDC stress.
+#  - codecs/crc/isal_*.cpp (10): CRC functions.
+#  - codecs/igzip/igzip.cpp: igzip deflate/inflate round-trip SDC stress.
 # Prefer the vendored static isa-l under third-party/isa-l/install (built by
 # its build.sh from the committed v2.32.1 tarball — same provenance pattern
 # as openssl/openblas/sleef); fall back to the system package (hosts ship
@@ -1194,17 +1156,17 @@ endif
 tests_set_base.add(
     when : isal_lib,
     if_true : files(
-        'crc/isal_crc32_gzip.cpp',
-        'crc/isal_crc_ieee.cpp',
-        'crc/isal_crc_iscsi.cpp',
-        'crc/isal_crc_t10dif.cpp',
-        'crc/isal_crc64_ecma182_norm.cpp',
-        'crc/isal_crc64_ecma182_refl.cpp',
-        'crc/isal_crc64_iso_norm.cpp',
-        'crc/isal_crc64_iso_refl.cpp',
-        'crc/isal_crc64_jones_norm.cpp',
-        'crc/isal_crc64_jones_refl.cpp',
-        'isa-l/igzip.cpp',
+        'codecs/crc/isal_crc32_gzip.cpp',
+        'codecs/crc/isal_crc_ieee.cpp',
+        'codecs/crc/isal_crc_iscsi.cpp',
+        'codecs/crc/isal_crc_t10dif.cpp',
+        'codecs/crc/isal_crc64_ecma182_norm.cpp',
+        'codecs/crc/isal_crc64_ecma182_refl.cpp',
+        'codecs/crc/isal_crc64_iso_norm.cpp',
+        'codecs/crc/isal_crc64_iso_refl.cpp',
+        'codecs/crc/isal_crc64_jones_norm.cpp',
+        'codecs/crc/isal_crc64_jones_refl.cpp',
+        'codecs/igzip/igzip.cpp',
     )
 )
 
@@ -1222,15 +1184,15 @@ tests_set_base.add(
 # no x86 intrinsics, and build on all arches.
 tests_set_base.add(
     files(
-        'virtualization/vmx_io_exit.cpp',
-        'virtualization/vmx_vmexit_cpuid.cpp',
-        'virtualization/vmx_vmexit_from_cr8.cpp',
-        'virtualization/vmx_vmexit_to_cr8.cpp',
-        'virtualization/vmx_vmexit_invd.cpp',
-        'virtualization/vmx_vmexit_pause.cpp',
-        'virtualization/vmx_vmexit_vmcall.cpp',
-        'virtualization/vmx_vmexit_to_dr7.cpp',
-        'virtualization/vmxmsr.cpp',
+        'platform/virtualization/vmx_io_exit.cpp',
+        'platform/virtualization/vmx_vmexit_cpuid.cpp',
+        'platform/virtualization/vmx_vmexit_from_cr8.cpp',
+        'platform/virtualization/vmx_vmexit_to_cr8.cpp',
+        'platform/virtualization/vmx_vmexit_invd.cpp',
+        'platform/virtualization/vmx_vmexit_pause.cpp',
+        'platform/virtualization/vmx_vmexit_vmcall.cpp',
+        'platform/virtualization/vmx_vmexit_to_dr7.cpp',
+        'platform/virtualization/vmxmsr.cpp',
     )
 )
 
@@ -1242,23 +1204,23 @@ tests_set_base.add(
 if host_machine.cpu_family() == 'aarch64'
     tests_set_base.add(
         files(
-            'neon_lock/spinlock_stress_neon.cpp',
-            'neon_lock/spinlock_stress_bts_neon.cpp',
-            'neon_lock/spinlock_stress_cmpxchg_neon.cpp',
-            'neon_lock/spinlock_stress_cmpxchg_even_odd_neon.cpp',
-            'neon_lock/spinlock_stress_cmpxchg16b_neon.cpp',
-            'neon_lock/spinlock_rmw_cmpxchg_neon.cpp',
-            'neon_lock/spinlock_rmw_cmpxchg_pause_neon.cpp',
-            'neon_lock/spinlock_rmw_xchg_neon.cpp',
-            'neon_lock/spinlock_rmw_xchg_pause_neon.cpp',
-            'neon_lock/lockless_cmpxchg_neon.cpp',
-            'neon_lock/lockless_cmpxchg8b_neon.cpp',
-            'neon_lock/lockless_cmpxchg16b_neon.cpp',
+            'synchronization/spinlocks/spinlock_stress_neon.cpp',
+            'synchronization/spinlocks/spinlock_stress_bts_neon.cpp',
+            'synchronization/spinlocks/spinlock_stress_cmpxchg_neon.cpp',
+            'synchronization/spinlocks/spinlock_stress_cmpxchg_even_odd_neon.cpp',
+            'synchronization/spinlocks/spinlock_stress_cmpxchg16b_neon.cpp',
+            'synchronization/spinlocks/spinlock_rmw_cmpxchg_neon.cpp',
+            'synchronization/spinlocks/spinlock_rmw_cmpxchg_pause_neon.cpp',
+            'synchronization/spinlocks/spinlock_rmw_xchg_neon.cpp',
+            'synchronization/spinlocks/spinlock_rmw_xchg_pause_neon.cpp',
+            'synchronization/locks/lockless_cmpxchg_neon.cpp',
+            'synchronization/locks/lockless_cmpxchg8b_neon.cpp',
+            'synchronization/locks/lockless_cmpxchg16b_neon.cpp',
         )
     )
 endif
 
-# memory-access/ —— 2026-11-04 尾部访存对探针家族：负载头是扫描变量
+# memory/access/ —— 2026-11-04 尾部访存对探针家族：负载头是扫描变量
 # （随机/步长 ldr 扫、纯 str 流、copy 交替、dc-civac 维护、屏障流、
 # ldaxr/stxr 独占对、stnp NT 流、固定 NEON ALU 链），尾部统一
 # str→str / ldr→str→str 背靠背 asm 探针（≤2 周期 store→load 转发窗口）
@@ -1267,34 +1229,33 @@ endif
 #
 # 注：2026-11-04 增补的 ma_l2evict_{rev,2src,plain} / ma_src_overl2 四个
 # 基测试曾长期为 co-worker 未提交 WIP（其 FP64 变体先行落地，见下方
-# fp64/ 块）；2026-11-21 基测试连同 meson 注册一并入库（11-04 判别格
+# FP64 变体）；2026-11-21 基测试连同 meson 注册一并入库（11-04 判别格
 # 战役产物，两阶段验证全过、判读 A 落定——档案 docs/runs/
 # 20261104_l2evict_validation/，本地）；2026-11-26 自 feat/migrate-
 # opendcdiag-tests 分支回迁 main。
 if host_machine.cpu_family() == 'aarch64'
     tests_set_base.add(
         files(
-            'memory-access/ma_ldr_random.cpp',
-            'memory-access/ma_ldr_stride.cpp',
-            'memory-access/ma_str_stream.cpp',
-            'memory-access/ma_copy_stream.cpp',
-            'memory-access/ma_civac.cpp',
-            'memory-access/ma_barrier.cpp',
-            'memory-access/ma_atomic.cpp',
-            'memory-access/ma_nt.cpp',
-            'memory-access/ma_alu_fixed.cpp',
-            'memory-access/ma_l2evict_rev.cpp',
-            'memory-access/ma_l2evict_2src.cpp',
-            'memory-access/ma_l2evict_plain.cpp',
-            'memory-access/ma_src_overl2.cpp',
+            'memory/access/ma_ldr_random.cpp',
+            'memory/access/ma_ldr_stride.cpp',
+            'memory/access/ma_str_stream.cpp',
+            'memory/access/ma_copy_stream.cpp',
+            'memory/access/ma_civac.cpp',
+            'memory/access/ma_barrier.cpp',
+            'memory/access/ma_atomic.cpp',
+            'memory/access/ma_nt.cpp',
+            'memory/access/ma_alu_fixed.cpp',
+            'memory/access/ma_l2evict_rev.cpp',
+            'memory/access/ma_l2evict_2src.cpp',
+            'memory/access/ma_l2evict_plain.cpp',
+            'memory/access/ma_src_overl2.cpp',
         )
     )
 endif
 
-# fp64/ —— 2026-11-10 FP64 数据通路变体家族：arm_add/lock_arm/memory-access
-# 三目录探针的 _fp64 改造版（arm_add 现名 neon_memcpy_cache、lock_arm 现
-# 名 neon_lock；A 类：ALU 消费端换 FP64 四槽轮转
-# add/sub/mul/rev-sub——整数口→FP 口；B 类：载荷寄存器通路换 FP 寄存器），
+# FP64 数据通路变体与各自的访存、顺序和同步用例同目录。
+# A 类：ALU 消费端换 FP64 四槽轮转
+# add/sub/mul/rev-sub——整数口→FP 口；B 类：载荷寄存器通路换 FP 寄存器。
 # load/store 骨架与检测语义逐字节保持父测试。golden 遵守 issue #373
 # 标量独立重算纪律（纯 C +,-,* 编译为 FADD/FSUB/FMUL D，与向量形式共享
 # pseudocode 位级一致；弃 fmax——std::fmax 实现自由度可破坏标量 golden 的
@@ -1302,85 +1263,85 @@ endif
 if host_machine.cpu_family() == 'aarch64'
     tests_set_base.add(
         files(
-            'fp64/ma_l2evict_2src_fp64.cpp',
-            'fp64/ma_src_overl2_fp64.cpp',
-            'fp64/ma_l2evict_rev_fp64.cpp',
-            'fp64/ma_alu_fixed_fp64.cpp',
+            'memory/access/ma_l2evict_2src_fp64.cpp',
+            'memory/access/ma_src_overl2_fp64.cpp',
+            'memory/access/ma_l2evict_rev_fp64.cpp',
+            'memory/access/ma_alu_fixed_fp64.cpp',
             # lock_arm（现 neon_lock）pass: lock/CAS protocol bit-level untouched; slot RMW
             # vaddq_u32 -> vaddq_f64, plain-counter variants double+FADD
             # (exact domain < 2^53), pack variants keep integer packing.
-            'fp64/spinlock_stress_neon_fp64.cpp',
-            'fp64/spinlock_stress_cmpxchg_neon_fp64.cpp',
-            'fp64/spinlock_stress_cmpxchg_even_odd_neon_fp64.cpp',
-            'fp64/spinlock_stress_bts_neon_fp64.cpp',
-            'fp64/spinlock_stress_cmpxchg16b_neon_fp64.cpp',
-            'fp64/spinlock_rmw_cmpxchg_neon_fp64.cpp',
-            'fp64/spinlock_rmw_cmpxchg_pause_neon_fp64.cpp',
-            'fp64/spinlock_rmw_xchg_neon_fp64.cpp',
-            'fp64/spinlock_rmw_xchg_pause_neon_fp64.cpp',
-            'fp64/lockless_cmpxchg_neon_fp64.cpp',
-            'fp64/lockless_cmpxchg8b_neon_fp64.cpp',
-            'fp64/lockless_cmpxchg16b_neon_fp64.cpp',
+            'synchronization/spinlocks/spinlock_stress_neon_fp64.cpp',
+            'synchronization/spinlocks/spinlock_stress_cmpxchg_neon_fp64.cpp',
+            'synchronization/spinlocks/spinlock_stress_cmpxchg_even_odd_neon_fp64.cpp',
+            'synchronization/spinlocks/spinlock_stress_bts_neon_fp64.cpp',
+            'synchronization/spinlocks/spinlock_stress_cmpxchg16b_neon_fp64.cpp',
+            'synchronization/spinlocks/spinlock_rmw_cmpxchg_neon_fp64.cpp',
+            'synchronization/spinlocks/spinlock_rmw_cmpxchg_pause_neon_fp64.cpp',
+            'synchronization/spinlocks/spinlock_rmw_xchg_neon_fp64.cpp',
+            'synchronization/spinlocks/spinlock_rmw_xchg_pause_neon_fp64.cpp',
+            'synchronization/locks/lockless_cmpxchg_neon_fp64.cpp',
+            'synchronization/locks/lockless_cmpxchg8b_neon_fp64.cpp',
+            'synchronization/locks/lockless_cmpxchg16b_neon_fp64.cpp',
             # arm_add（现 neon_memcpy_cache）A-class: consumer ALU re-typed to the FP64 pipe
-            'fp64/cachebounce_neon_fp64.cpp',
-            'L3_cache_920/llcstress_ddr_512m_neon_fp64.cpp',
-            'L3_cache_920/l3_execute_neon_fp64.cpp',
-            'fp64/mem_disambig_alu_neon_fp64.cpp',
-            'fp64/store_visibility_cross_class_neon_fp64.cpp',
+            'memory/cache/stress/cachebounce_neon_fp64.cpp',
+            'memory/cache/llc/llcstress_ddr_512m_neon_fp64.cpp',
+            'memory/cache/llc/l3_execute_neon_fp64.cpp',
+            'memory/forwarding/mem_disambig_alu_neon_fp64.cpp',
+            'memory/ordering/store_visibility_cross_class_neon_fp64.cpp',
             # L3_cache_920 FP64 expansion (2026-11-18, user directive):
             # every L3-capable test's f64x2 datapath twin — dynamic L3
             # windows / 4MB shared arrays / golden k-space sums, the
             # 2026-11-17/18 L3-capability design born from the start.
-            # Parents: tests/cpu/L3_cache_920/ (canonical) + arm_add
+            # Parents: tests/cpu/memory/cache/llc/ (canonical) + arm_add
             #（现 neon_memcpy_cache）NEON twins; see that directory's README.
-            'L3_cache_920/llc_randomized_load_neon_fp64.cpp',
-            'L3_cache_920/llc_uniform_load_neon_fp64.cpp',
+            'memory/cache/llc/llc_randomized_load_neon_fp64.cpp',
+            'memory/cache/llc/llc_uniform_load_neon_fp64.cpp',
             # 2026-12-03: retired the redundant memcpy_l3_cache_size_neon_fp64
             # copy twin; its slot now carries the dynamic L3-total-fill test.
-            'L3_cache_920/l3_total_fill_neon_fp64.cpp',
-            'L3_cache_920/mesh_upi_avx2_read_L3_neon_fp64.cpp',
-            'L3_cache_920/mesh_upi_avx512_asymm_read_L3_neon_fp64.cpp',
-            'L3_cache_920/mesh_upi_avx2_write_only_neon_fp64.cpp',
-            'L3_cache_920/mesh_upi_sse_write_only_neon_fp64.cpp',
-            'L3_cache_920/mesh_upi_avx512_asymm_write_only_neon_fp64.cpp',
+            'memory/cache/llc/l3_total_fill_neon_fp64.cpp',
+            'memory/cache/llc/mesh_upi_avx2_read_L3_neon_fp64.cpp',
+            'memory/cache/llc/mesh_upi_avx512_asymm_read_L3_neon_fp64.cpp',
+            'memory/cache/llc/mesh_upi_avx2_write_only_neon_fp64.cpp',
+            'memory/cache/llc/mesh_upi_sse_write_only_neon_fp64.cpp',
+            'memory/cache/llc/mesh_upi_avx512_asymm_write_only_neon_fp64.cpp',
             # memory-access B-class: tail access pair + load heads on the
             # FP-register datapath (d-reg ldr/str, ldaxr/fadd/stxr,
             # stnp d,d), shared ma_tail_probe_fp64.h bit-exact golden
-            'fp64/ma_ldr_stride_fp64.cpp',
-            'fp64/ma_ldr_random_fp64.cpp',
-            'fp64/ma_atomic_fp64.cpp',
-            'fp64/ma_barrier_fp64.cpp',
-            'fp64/ma_civac_fp64.cpp',
-            'fp64/ma_nt_fp64.cpp',
+            'memory/access/ma_ldr_stride_fp64.cpp',
+            'memory/access/ma_ldr_random_fp64.cpp',
+            'memory/access/ma_atomic_fp64.cpp',
+            'memory/access/ma_barrier_fp64.cpp',
+            'memory/access/ma_civac_fp64.cpp',
+            'memory/access/ma_nt_fp64.cpp',
             # arm_add（现 neon_memcpy_cache）B-class probes: payload re-typed to the FP-register
             # datapath (str/ldr %d0 scalar, f64x2 vectors); lock/ver/marker
             # protocols bit-level untouched.  mem_disambiguation_neon
             # re-audited to C-class (q-register bit-pattern IO: the f64
             # retype is a compile-time no-op) — honestly skipped.
-            'fp64/barrier_after_lock_store_fp64.cpp',
-            'fp64/barrier_after_lock_store_neon_fp64.cpp',
-            'fp64/barrier_after_lock_store_neon_2_fp64.cpp',
-            'fp64/low_load_cache_pressure_fp64.cpp',
-            'fp64/low_load_cache_pressure_neon_fp64.cpp',
-            'fp64/store_lost_write_detect_fp64.cpp',
-            'fp64/store_lost_write_detect_neon_fp64.cpp',
-            'fp64/store_visibility_cross_class_fp64.cpp',
-            'fp64/str_instruction_stress_fp64.cpp',
-            'fp64/str_instruction_stress_neon_fp64.cpp',
+            'memory/ordering/barrier_after_lock_store_fp64.cpp',
+            'memory/ordering/barrier_after_lock_store_neon_fp64.cpp',
+            'memory/ordering/barrier_after_lock_store_neon_2_fp64.cpp',
+            'memory/cache/stress/low_load_cache_pressure_fp64.cpp',
+            'memory/cache/stress/low_load_cache_pressure_neon_fp64.cpp',
+            'memory/ordering/store_lost_write_detect_fp64.cpp',
+            'memory/ordering/store_lost_write_detect_neon_fp64.cpp',
+            'memory/ordering/store_visibility_cross_class_fp64.cpp',
+            'memory/ordering/str_instruction_stress_fp64.cpp',
+            'memory/ordering/str_instruction_stress_neon_fp64.cpp',
             # Task 6 re-audited: the q-pass-through _neon family members
             # (clflush_neon/_2, flushed×2, llc_load×2, mfence×2) are honest
             # no-ops under an f64 re-view — skipped.  Real B-class only:
-            'fp64/cache_stress_clflush_fp64.cpp',
-            'fp64/sfence_neon_fp64.cpp',
+            'memory/cache/stress/cache_stress_clflush_fp64.cpp',
+            'memory/ordering/sfence_neon_fp64.cpp',
             # gather family: the s32-lane members re-typed to f64 lanes
             # (4B->8B element width, LD1/ST1 {Vt.D} lanes; the in-register
             # multiply moves to the FP unit).  i64 members skipped: LD1/ST1
             # {Vt.D} is encoding-identical for s64/f64 lanes (no-op); f32
             # members duplicate the existing f64 members; f64/pd are FP64.
-            'fp64/gather_i32_fp64.cpp',
-            'fp64/gatherscatter_i32_fp64.cpp',
+            'memory/gather/gather_i32_fp64.cpp',
+            'memory/gather/gatherscatter_i32_fp64.cpp',
             # user-recipe excitation probe (2026-11-12): 2 ldr + 4 ext + 1 stp
-            'fp64/fp64_2ldr_4ext_stp.cpp',
+            'memory/access/fp64_2ldr_4ext_stp.cpp',
         )
     )
 endif
@@ -1441,7 +1402,7 @@ sandstone_tests += [
     tests_base_a,
 ]
 
-# ARM ACLE CRC tests (tests/cpu/crc/crc32*.cpp). The __crc32b/h/w intrinsics
+# ARM ACLE CRC tests (tests/cpu/codecs/crc/crc32*.cpp). The __crc32b/h/w intrinsics
 # from <arm_acle.h> require the +crc extension, which the baseline build's
 # empty -march on aarch64 does not enable (armv8.1-a implies +crc). The
 # reference tree gets this for free because its top-level meson.build sets
@@ -1454,9 +1415,9 @@ if host_machine.cpu_family() == 'aarch64'
     tests_crc_a = static_library(
         'tests_crc',
         sources : files(
-            'crc/crc32.cpp',
-            'crc/crc32_fixed.cpp',
-            'crc/crc32_fixed_shuffled.cpp',
+            'codecs/crc/crc32.cpp',
+            'codecs/crc/crc32_fixed.cpp',
+            'codecs/crc/crc32_fixed_shuffled.cpp',
         ),
         build_by_default: false,
         include_directories : [
@@ -1547,8 +1508,8 @@ if host_machine.cpu_family() == 'x86_64'
     endif
 
     unittests_sources += files(
-        'ifs/unit/ifs_unit_utils.cpp',
-        'ifs/unit/ifs_unittests.cpp',
+        'platform/ifs/unit/ifs_unit_utils.cpp',
+        'platform/ifs/unit/ifs_unittests.cpp',
         )
 endif
 
@@ -1608,7 +1569,7 @@ if host_machine.cpu_family() == 'aarch64'
     # -DEIGEN_SVE_BODY_NS=<pfx>_vl<t> (the body TUs' old
     # SVD_TEST_NAMESPACE/GEMM_TEST_NAMESPACE macros are unified into the one
     # body contract: make_data/solve_once/run_body(test,cpu)/cleanup — see
-    # tests/cpu/eigen_svd/sandstone_eigen_sve_dispatch.h).
+    # tests/cpu/numerics/eigen/svd/sandstone_eigen_sve_dispatch.h).
     #
     # eigen_stack_limit_1024 (issue #520): EIGEN_STACK_ALLOCATION_LIMIT
     # override applied ONLY to that spec's tier=='1024' compilation
@@ -1629,16 +1590,16 @@ if host_machine.cpu_family() == 'aarch64'
     # computation stays value-identical, worker stacks are 8 MiB
     # (THREAD_STACK_SIZE, framework/sandstone.h).
     eigen_sve_body_specs = [
-        ['eigen_svd/svd_cdouble_sve_body.cpp',         'svd',        0],
-        ['eigen_gemm/gemm_double_max_arm_body.cpp',    'gemm',       0],
-        ['eigen_gemm/gemm_f64_sve_body.cpp',          'gemm_f64',   0],
-        ['eigen_gemm/gemm_f32_sve_body.cpp',          'gemm_f32',   0],
-        ['eigen_gemm/gemm_c128_sve_body.cpp',         'gemm_c128',  0],
-        ['eigen_svd/svd_double_sve_body.cpp',         'svd_f64',    0],
-        ['eigen_svd/svd_float_sve_body.cpp',          'svd_f32',    262144],
-        ['eigen_svd_jacobi/svd_cdouble_sve_body.cpp', 'svd_j_c128', 0],
-        ['eigen_svd_jacobi/svd_double_sve_body.cpp',   'svd_j_f64',  0],
-        ['eigen_svd_jacobi/svd_float_sve_body.cpp',    'svd_j_f32',  262144],
+        ['numerics/eigen/svd/svd_cdouble_sve_body.cpp',         'svd',        0],
+        ['numerics/eigen/gemm/gemm_double_max_arm_body.cpp',    'gemm',       0],
+        ['numerics/eigen/gemm/gemm_f64_sve_body.cpp',          'gemm_f64',   0],
+        ['numerics/eigen/gemm/gemm_f32_sve_body.cpp',          'gemm_f32',   0],
+        ['numerics/eigen/gemm/gemm_c128_sve_body.cpp',         'gemm_c128',  0],
+        ['numerics/eigen/svd/svd_double_sve_body.cpp',         'svd_f64',    0],
+        ['numerics/eigen/svd/svd_float_sve_body.cpp',          'svd_f32',    262144],
+        ['numerics/eigen/jacobi/svd_cdouble_sve_body.cpp', 'svd_j_c128', 0],
+        ['numerics/eigen/jacobi/svd_double_sve_body.cpp',   'svd_j_f64',  0],
+        ['numerics/eigen/jacobi/svd_float_sve_body.cpp',    'svd_j_f32',  262144],
     ]
     foreach spec : eigen_sve_body_specs
         body_src = spec[0]
@@ -1799,7 +1760,7 @@ if host_machine.cpu_family() == 'aarch64'
 
     tests_sve_adaptive_a = static_library(
         'tests_sve_adaptive',
-        sources: ['misc/adaptive_mem_sdc_sve.cpp'],
+        sources: ['memory/adaptive/adaptive_mem_sdc_sve.cpp'],
         build_by_default: false,
         include_directories: [tests_common_incdirs],
         cpp_args: [tests_common_cpp_args, sve2_march, sve_sanitize_exempt],
@@ -1812,9 +1773,9 @@ endif
 # defines gmp_dep/acl_dep/crt_builtins_lib via cc.find_library/declare_dependency
 # with required:false where possible, and the whole subdir is entered only on
 # aarch64 so x86-64 is untouched. Test IDs carry an `_arm` suffix and are
-# distinct from the tests/cpu/arithmetic (no-suffix) set ported earlier.
+# distinct from the tests/cpu/execution/integer (no-suffix) set ported earlier.
 if host_machine.cpu_family() == 'aarch64'
-    subdir('arithmetic_arm')
+    subdir('execution/integer/arm')
 endif
 
 # ARM64-native NEON + crypto (AES) tests. The subdir guards the actual build
@@ -1832,4 +1793,4 @@ subdir('arm64')
 subdir('sve')
 # fmov/: LDP/STP 拷贝探针族 + adaptive_ldp_stp 引擎（346 套件
 # SIMDFPLoadStoreMemLoopCpy 谱系）。同上自门控模式，x86-64 untouched。
-subdir('fmov')
+subdir('memory/fmov')

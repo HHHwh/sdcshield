@@ -1,6 +1,6 @@
 # fp64_rowmajor_ko — ldp/stp 内核模块变体
 
-框架测试 `tests/cpu/misc/neon_rot_ldr_at_top_rowmajor` 的 **fp64 变体**，
+框架测试 `tests/cpu/memory/rotation/neon_rot_ldr_at_top_rowmajor` 的 **fp64 变体**，
 以可加载内核模块（ko）形式存在，检验对象是**访存通路**：把 NEON 单寄存器
 访存（`ldr q` / `str q`）替换成双寄存器对（`ldp` / `stp`），并核验两套
 访存序列在逐位（byte-level）上完全一致。

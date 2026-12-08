@@ -1,7 +1,7 @@
 # Copyright 2025 Intel Corporation.
 # SPDX-License-Identifier: Apache-2.0
 #
-# SVE ports of the 52 avx-named tests (tests/cpu/fma, mesh, ipsec families).
+# SVE ports of the 52 avx-named tests (tests/cpu/execution/fma, mesh, ipsec families).
 # The originals are NEON 128-bit implementations written on SVE-less
 # silicon (see docs/docs_xu/2026-09-19-avx-named-tests-audit.md); these ports
 # keep the workload environments byte-for-byte (vector width, random ranges,
@@ -28,7 +28,7 @@
 
 if host_machine.cpu_family() == 'aarch64'
     sve_avx53_sources = files(
-        # FMA domain (10 ports of tests/cpu/fma/*avx*): same workload
+        # FMA domain (10 ports of tests/cpu/execution/fma/*avx*): same workload
         # environments (VECTOR_SIZE, random ranges, special-value injection
         # patterns, INNER_ITERATIONS, byte-exact memcmp + store/reload
         # consistency) with the SIMD engine swapped to SVE1. VL-agnostic:
@@ -44,7 +44,7 @@ if host_machine.cpu_family() == 'aarch64'
         'fma/fmatail_double_nested_sve_wide.cpp',
         'fma/fma_patterns_sve_wide_ps.cpp',
         'fma/fma_patterns_sve_wide_pd.cpp',
-        # Mesh domain framework A (12 ports of tests/cpu/mesh/*avx*): the
+        # Mesh domain framework A (12 ports of tests/cpu/memory/interconnect/*avx*): the
         # multi-core cooperative write/barrier/read-verify/round-flip
         # protocols and block structures (8/16-element blocks, atomic
         # synchronization, sum + store/reload consistency checks) are

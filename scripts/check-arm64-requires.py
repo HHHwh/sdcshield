@@ -24,9 +24,9 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 SCAN_DIRS = (
     ROOT / "tests/cpu/sve",
     ROOT / "tests/cpu/arm64",
-    ROOT / "tests/cpu/eigen_gemm",   # Eigen SVE packets are generated in the
-    ROOT / "tests/cpu/eigen_svd",    # vendored library, not by our own body
-    ROOT / "tests/cpu/sleef",        # sleef_sve: true-VLA SVE, lives outside
+    ROOT / "tests/cpu/numerics/eigen/gemm",   # Eigen SVE packets are generated in the
+    ROOT / "tests/cpu/numerics/eigen/svd",    # vendored library, not by our own body
+    ROOT / "tests/cpu/numerics/sleef",        # sleef_sve: true-VLA SVE, lives outside
                                      # the sve/ tree (tests_sve_vla library)
 )
 

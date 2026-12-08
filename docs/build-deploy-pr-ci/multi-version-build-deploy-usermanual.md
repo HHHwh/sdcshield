@@ -181,7 +181,7 @@ CI 直接 `podman pull ghcr.io/...:<tag>`,无需每 job 重建镜像。
 |---|---|---|
 | `udf #0x1234`→`.inst` | 源码直接用 `.inst 0x00001234`(.inst 伪指令,新旧 binutils 统一) | `framework/selftest.cpp` |
 | `string::contains`→`.find()` | 源码改可移植 `.find()==npos`(C++17, GCC10/12 通用) | `framework/sandstone_utils.cpp` `sandstone_opts.cpp` |
-| ACL 子集置空(sed 改 meson.build) | meson option `-Denable_acl=disabled`(22.03/20.03)+ `-Dacl_incdir=...`(24.03 auto) | `meson_options.txt` + `tests/cpu/arithmetic_arm/meson.build` |
+| ACL 子集置空(sed 改 meson.build) | meson option `-Denable_acl=disabled`(22.03/20.03)+ `-Dacl_incdir=...`(24.03 auto) | `meson_options.txt` + `tests/cpu/execution/integer/arm/meson.build` |
 | `meson_version >=1.3`→`>=0.59` | 源码声明 `>=0.56`(`project_source_root` 引入版) | `meson.build` |
 
 > 22.03/20.03 的 C++20/23 缺口由 `framework/compat/cpp23_polyfill.h`(`-include` 注入)+ `compat/barrier` shim 兜底,host 源码不动。

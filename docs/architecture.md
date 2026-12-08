@@ -69,7 +69,7 @@ The x86-64 implementation is the reference; ARM64 is a parallel port. Gating is
 
 - Placeholder tests for unimplemented-on-ARM features **must skip** with reason
   `"to be implemented (placeholder)"` (`EXIT_SKIP` from `test_init`, never
-  `EXIT_SUCCESS`). Example: `tests/cpu/ist/ist.c`.
+  `EXIT_SUCCESS`). Example: `tests/cpu/platform/ist/ist.c`.
   (`tests/common/smi_count/smi_count.cpp` was one until the ARM64
   CNTVCT_EL0 gap probe landed — 2026-10-31, issue #7.)
 - Real features get real implementations; truly-absent hardware (ARM has no
@@ -188,8 +188,9 @@ attribute gaps to firmware vs. hypervisor vs. kernel scheduling).
 ## Tests directory layout
 
 - `tests/common/` — arch-agnostic (mce_check, smi_count)
-- `tests/cpu/` — compute tests (eigen_*, zlib, zstd, ifs, ist, openssl,
-  openblas_gemm, sleef, pocketfft, isa-l, mesh_*)
+- [`tests/cpu/`](../tests/cpu/README.md) groups tests by the CPU subsystem
+  or workload they exercise. The ARM64 and SVE suites have their own Meson
+  entry points for architecture-specific builds.
 - `tests/{gpu,idxd}/` — only built for `-Ddevice_type=gpu/idxd`
 - `tests/examples/` — never built; reference only
 
@@ -293,7 +294,7 @@ VmHWM feedback     per-slice MemFeedback slots in shmem (written at
 preinit into the child `test_init` (also fixing an exec-mode divergence
 where the exec'd image never saw the preinit-computed dim). The other 12
 Eigen SVE cases (2026-11-03 unification — per-tier body + dispatcher
-framework, `tests/cpu/eigen_svd/sandstone_eigen_sve_dispatch.h`)
+framework, `tests/cpu/numerics/eigen/svd/sandstone_eigen_sve_dispatch.h`)
 likewise size in the child `test_init` via the dispatcher
 (`eigen_svd_bidiag_sve` did too — retired 2026-11-02, historical note).
 Explicit

@@ -5,7 +5,7 @@
 # aarch64-only tests using <arm_neon.h>; they are skipped (no-op) on x86-64
 # because the entire subdir is entered only under the aarch64 guard below.
 # (The x86-64 counterpart of crypto coverage is the OpenSSL SHA test under
-# tests/cpu/openssl, gated separately by ssl_link_type.)
+# tests/cpu/crypto/openssl, gated separately by ssl_link_type.)
 
 if host_machine.cpu_family() == 'aarch64'
     # crypto_test.cpp uses vaeseq_u8 / vaesmcq_u8, which require the +crypto
@@ -115,7 +115,7 @@ if host_machine.cpu_family() == 'aarch64'
         'locv_a3_mrn_split_gap.cpp',
         'locv_b_pair_remote_store.cpp',
         # NOTE: neon_rot_ldr_at_top_rowmajor.cpp and its k*/sve* variant
-        # family live in tests/cpu/misc/ + tests/cpu/sve/ (registered in
+        # family live in memory/rotation/ and sve/ (registered in
         # tests/cpu/meson.build). This directory's copy was a byte-identical
         # duplicate of misc/neon_rot_ldr_at_top_rowmajor.cpp (commits 8e397ec0
         # and 3a4043f2 landed the same file twice) and its double

@@ -6,7 +6,7 @@
  * @test @b mrn_nuke_dense_sve
  * @parblock
  * SVE port of mrn_nuke_dense (source: missing_testcases_20261009/
- * tests/cpu/misc/mrn_nuke_dense.cpp).
+ * tests/cpu/memory/forwarding/mrn/mrn_nuke_dense.cpp).
  *
  * Load-density axis of the mrn_nuke probe: the skeleton (svst1 temp ->
  * ldr z -> svst1 dst, no ALU, golden = src itself) with the element

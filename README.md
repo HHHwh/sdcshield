@@ -360,6 +360,8 @@ bash scripts/run/sdc_machine_scan.sh                         # 无 root 降级�
 
 ## 测试用例与检测能力
 
+CPU 测试源码按检测对象归入执行单元、访存、同步、数值、压缩与校验、密码和平台测试。独立的 ARM64、SVE 套件由各自的 Meson 目标管理。[CPU 测试源码索引](tests/cpu/README.md)
+
 ARM64 的 `vmcore_repro` 五项用例覆盖混合位宽 qspinlock、模拟调度队列及真实 Linux 内核调用。使用 `--full-log` 可查看锁交棒次数、实体父链遍历深度和实际跨 NUMA 迁移次数。内核压力用例为 BETA。运行参数、错误签名和验证条件见[检测审查与修复记录](docs/reports/2026-12-04-vmcore-repro-audit.md)。
 
 ### ARM64 spec 策略与默认用例集（2026-10-27 起）
@@ -376,9 +378,9 @@ sdcshield 启动时探测一次芯片规格（`arm64_spec_get()`：SVE/SVE2/SME/
 
 `tests/cpu/neon_920/`＝NEON 类输入测试的**运行清单包**（源码全在 `tests/cpu/` 原位，本目录不持源码副本）：按包内 `neon-input-inventory.md` 盘点清单（九文件夹判据扫描，剔除在途未完成的 L2_cache 整族后 172 件）整理 176 个测试 id。**2026-11-26 自 feat/migrate-opendcdiag-tests 分支回迁**：分支快照 172 件镜像中 155 件 main 原位已有（不重复移植），缺失的 17 件（fmov L2 对照组 4 + memory-access ma 基件 4 + fmov_train droop/L2L3 对 3 + 写侧快检测器 strfwd/waw2str/dstr4 3 + fp64_dup2/3 2 + barrier v2 1）逐字节回迁原位并接 meson 注册（前置修复 main `dele`(102891dd) 残留的 sdc_fuzzing subdir 死引用一件）。`test_ids.txt` 对照 main `--quality=-1 --list-tests` 注册表 **176/176 在册零缺失**；17 件新测试全部单线程+全核 `exit: pass`，本机（SVE1-256）PROD 计数 728→744。全部 NEON/标量数据面、零 `ARM64_REQUIRES` 门控——无 SVE 鲲鹏 920 主机全量可执行。运行：完整仓构建后 `--test-list-file tests/cpu/neon_920/test_ids.txt` 整包连跑或 `-e <id>` 单跑；性质、回迁明细与差异披露详见 `tests/cpu/neon_920/README.md`。**不接入构建**：无 meson.build、零 meson 引用（同测试 id 重复注册会破坏构建，禁止把本目录加进任何 meson.build）。
 
-### L2_cache — L2 驻留扩展族（19 族 × 128k/256k/512k 三档，57 件 63 id，2026-11-27）
+### L2 驻留扩展族（19 族 × 128k/256k/512k 三档，57 件 63 id，2026-11-27）
 
-`tests/cpu/L2_cache/`＝L1D 域判别格战役母本（`misc/neon_rot_ldr_at_top_rowmajor*`）的 **L2 驻留扩展族**，2026-11-27 自 feat/migrate-opendcdiag-tests 分支逐字节回迁（main 全缺失，cmp 机验 57/57 一致）。19 族 × 三档：写侧快检测器 L2 版 ×3（strfwd/waw2str/dstr4，恒等直通底盘）、读侧 179 配方计算底盘 ×8（rowmajor 本体/fp64_dump/dump/dualcmp/fp64_dup2/fp64_dup3/str3_checkall/scalar64）、GPS 标签底盘 ×2（gps/k3res；标签重设计为 32 位偏移档族自有格式）、k 系跨距/图案/纯读轴 ×6（k4gap/k4bgap/k5far/k5inter_rand/k7pattern（一文件三测试=k7p_zero/one/hiham）/k2pureload）。几何：块长=档位（128/256/512KB 输入块）、WIN=2×块、每 sweep 随机 64B 对齐共享偏移滑窗 + 0x5A 污染被检区、检查收窄窗口切片；金身=标量全窗复算（issue #373）或族特化（src-窗口 memcmp/NEON 同源复算已知边界如实继承）。**0102 验证协议**（头注 TARGET-MACHINE PROTOCOL）：病核 179 须先 offline——k2pureload/k7p_hiham 全核含 179 时曾两次整机复位（骤死→死寂→平台复位三重实证），179 offline 后 6/6 pass；健康机器照常全核、测试可能很有效。本机（SVE1-256）实测：63 id 整批 `--test-list-file` exit: pass，PROD 计数 744→**807**（+63）。运行：`-e <id>` 单跑或按 id 清单整批；str3_checkall 512k 档 6 缓冲 ×1MB/核全核约 2 分钟，重足迹族请放宽容器超时。
+`tests/cpu/memory/cache/l2/`＝L1D 域判别格战役母本（`memory/rotation/neon_rot_ldr_at_top_rowmajor*`）的 **L2 驻留扩展族**，2026-11-27 自 feat/migrate-opendcdiag-tests 分支逐字节回迁（main 全缺失，cmp 机验 57/57 一致）。19 族 × 三档：写侧快检测器 L2 版 ×3（strfwd/waw2str/dstr4，恒等直通底盘）、读侧 179 配方计算底盘 ×8（rowmajor 本体/fp64_dump/dump/dualcmp/fp64_dup2/fp64_dup3/str3_checkall/scalar64）、GPS 标签底盘 ×2（gps/k3res；标签重设计为 32 位偏移档族自有格式）、k 系跨距/图案/纯读轴 ×6（k4gap/k4bgap/k5far/k5inter_rand/k7pattern（一文件三测试=k7p_zero/one/hiham）/k2pureload）。几何：块长=档位（128/256/512KB 输入块）、WIN=2×块、每 sweep 随机 64B 对齐共享偏移滑窗 + 0x5A 污染被检区、检查收窄窗口切片；金身=标量全窗复算（issue #373）或族特化（src-窗口 memcmp/NEON 同源复算已知边界如实继承）。**0102 验证协议**（头注 TARGET-MACHINE PROTOCOL）：病核 179 须先 offline——k2pureload/k7p_hiham 全核含 179 时曾两次整机复位（骤死→死寂→平台复位三重实证），179 offline 后 6/6 pass；健康机器照常全核、测试可能很有效。本机（SVE1-256）实测：63 id 整批 `--test-list-file` exit: pass，PROD 计数 744→**807**（+63）。运行：`-e <id>` 单跑或按 id 清单整批；str3_checkall 512k 档 6 缓冲 ×1MB/核全核约 2 分钟，重足迹族请放宽容器超时。
 
 ### SVE 用例全 VL 验证矩阵（2026-10-30 收口）
 
@@ -444,7 +446,7 @@ sdcshield 启动时探测一次芯片规格（`arm64_spec_get()`：SVE/SVE2/SME/
 
 GlusterFS IOT 调度器衍生的多生产者/单消费者队列 memcpy 一致性压测（ARM64 专属）：producer 经 4 优先级链表队列投递，consumer 对线程私有 `mem_info_s` 的 b1..b5 做五路 memcpy 并逐字节比对——拷贝不崩溃但不一致即为 SDC。无 conf 文件时自动退化成原版独立工具的默认模式（不 skip）。
 
-**conf 模式**（`tests/cpu/memory/memcpy_rewr_strategies.conf`，仓库默认提供）——`SANDSTONE_STRATEGY_INDEX` 轮转选策略，`SANDSTONE_STRATEGY_CONF` 覆盖路径：
+**conf 模式**（`tests/cpu/memory/copy/memcpy_rewr_strategies.conf`，仓库默认提供）——`SANDSTONE_STRATEGY_INDEX` 轮转选策略，`SANDSTONE_STRATEGY_CONF` 覆盖路径：
 
 ```bash
 for i in 0 1 2; do SANDSTONE_STRATEGY_INDEX=$i ./builddir/sdcshield -e memcpy_rewr -t 5000; done
@@ -460,7 +462,7 @@ for i in 0 1 2; do SANDSTONE_STRATEGY_INDEX=$i ./builddir/sdcshield -e memcpy_re
 
 ### `memcpy2_neon`：LSU/MMU 微架构压测（页尾跨页 + STLF + TLB 杀手）
 
-ARM64 专属（`tests/cpu/neon_memcpy_cache/`），怀疑面 LSU + MMU：大窗口非对齐 NEON 拷贝（4K..4 MiB 段、跨页锚定首向量）、紧窗口 STLF（窄写宽读 partial-forwarding 无分支模板 + 24 条 burst `str q` store-queue 背压）、周期 mprotect 热页翻转 + 同址重拷、MADV_DONTNEED PTE 拆除，以及独立的 `mmu` 子模式——LCG 全周期页置换序连续访问 4096 页、每页只做页尾跨页 32B RMW（chase/随机序每 sweep 轮换，THP 双保险），把 walk 密度从顺序拷贝的 ~十万/s 量级提到 M/s 量级，专攻 64K 页 L2 TLB/PTW。校验为字节级 oracle（1 MiB 基表 + epoch/cpu/块号密钥，消 1 MiB 混叠），观测通路 GPR `ldp` 与写侧 NEON `stp` 不对称化；失败日志含 16B 现场 + 128B 上下文 + pagemap PFN。
+ARM64 专属（`tests/cpu/memory/copy/memcpy2_neon.cpp`），怀疑面 LSU + MMU：大窗口非对齐 NEON 拷贝（4K..4 MiB 段、跨页锚定首向量）、紧窗口 STLF（窄写宽读 partial-forwarding 无分支模板 + 24 条 burst `str q` store-queue 背压）、周期 mprotect 热页翻转 + 同址重拷、MADV_DONTNEED PTE 拆除，以及独立的 `mmu` 子模式——LCG 全周期页置换序连续访问 4096 页、每页只做页尾跨页 32B RMW（chase/随机序每 sweep 轮换，THP 双保险），把 walk 密度从顺序拷贝的 ~十万/s 量级提到 M/s 量级，专攻 64K 页 L2 TLB/PTW。校验为字节级 oracle（1 MiB 基表 + epoch/cpu/块号密钥，消 1 MiB 混叠），观测通路 GPR `ldp` 与写侧 NEON `stp` 不对称化；失败日志含 16B 现场 + 128B 上下文 + pagemap PFN。
 
 单变量诊断与执行器环境变量（详见源码头注；战役级执行 `scripts/run/memcpy2_neon_repro.sh`，PMU 采样 `scripts/memcpy2_perf.sh`——事件按现场 `perf list` 探测，不存在打印 unavailable 不伪造）：
 
@@ -515,7 +517,7 @@ ARM64 专属（`tests/cpu/neon_memcpy_cache/`），怀疑面 LSU + MMU：大窗�
 
 当前支持 knob 的测试全集（越界行为：标注 clamp 的为告警取整/钳制，其余 fail-loudly）见 [docs/test-knobs.md](docs/test-knobs.md)——仍无 knob 的测试（`isal_crc*`×10 等）参数为编译期常量，其参数审查记录已随 31f6a99e 清理出库（git 历史 `31f6a99e^` 可取回）。
 
-**Eigen SVD**：`eigen_svd_cdouble` 跑在 NEON 后端；`eigen_svd_cdouble_sve` 跑在 SVE 向量后端（vendored Eigen 5.0.1 已补 `PacketXd`/`PacketXcd` double 与 complex<double> packet 全套）。Eigen packet 定宽、VLA 语言级不可编译，故全部 14 个走 Eigen 库的 SVE 用例——既有 2 个（`eigen_gemm_double_max_arm` GEMM 与 `eigen_svd_cdouble_sve` SVD）+ 2026-11-03 `feat/eigen-sve-unification` 新增 12 个（BDCSVD×4、JacobiSVD×4、GEMM×4，per-tier body 样板统一收敛于 `tests/cpu/eigen_svd/sandstone_eigen_sve_dispatch.h` dispatcher 框架）——payload 均**逐档各编一份**（128/256/512/1024 四档，独立 Eigen 命名空间 + `-msve-vector-bits=n`），dispatcher 运行时按框架 pin 后的**实际**档位函数指针分派；pin 不可用诚实 SKIP，读回不符 FAIL（`eigen_svd_bidiag_sve` 为自写 Householder 真 VLA 负载、不属此分派，已 2026-11-02 退役）。复数 SVD 1024 档自 2026-11-01（issue #410）启用——ptranspose scatter 修复链与 gem5 证据见[Eigen 测试内幕](docs/coding/eigen-tests-internals.md)。
+**Eigen SVD**：`eigen_svd_cdouble` 跑在 NEON 后端；`eigen_svd_cdouble_sve` 跑在 SVE 向量后端（vendored Eigen 5.0.1 已补 `PacketXd`/`PacketXcd` double 与 complex<double> packet 全套）。Eigen packet 定宽、VLA 语言级不可编译，故全部 14 个走 Eigen 库的 SVE 用例——既有 2 个（`eigen_gemm_double_max_arm` GEMM 与 `eigen_svd_cdouble_sve` SVD）+ 2026-11-03 `feat/eigen-sve-unification` 新增 12 个（BDCSVD×4、JacobiSVD×4、GEMM×4，per-tier body 样板统一收敛于 `tests/cpu/numerics/eigen/svd/sandstone_eigen_sve_dispatch.h` dispatcher 框架）——payload 均**逐档各编一份**（128/256/512/1024 四档，独立 Eigen 命名空间 + `-msve-vector-bits=n`），dispatcher 运行时按框架 pin 后的**实际**档位函数指针分派；pin 不可用诚实 SKIP，读回不符 FAIL（`eigen_svd_bidiag_sve` 为自写 Householder 真 VLA 负载、不属此分派，已 2026-11-02 退役）。复数 SVD 1024 档自 2026-11-01（issue #410）启用——ptranspose scatter 修复链与 gem5 证据见[Eigen 测试内幕](docs/coding/eigen-tests-internals.md)。
 
 ## 架构支持
 

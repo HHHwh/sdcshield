@@ -3,7 +3,7 @@
  * fp64_rowmajor_ldp_stp.c — neon_rot_ldr_at_top_rowmajor 的 fp64 变体
  * (ldp/stp 内核模块 (ko) 版本)
  *
- * 骨架来自框架测试 tests/cpu/misc/neon_rot_ldr_at_top_rowmajor(整数 slot
+ * 骨架来自框架测试 tests/cpu/memory/rotation/neon_rot_ldr_at_top_rowmajor(整数 slot
  * add/eor/and/orr + 标量 golden)。本模块是 fp64 变体, 其算术映射
  * (fadd/fsub/fmul/fmaxnm) 为**新写**, 并非对某个「fp64 父测试」的等价改写
  * (仓库中不存在 *_fp64* 族文件)。本变体的检验对象是**访存通路**: 把 ldr q/

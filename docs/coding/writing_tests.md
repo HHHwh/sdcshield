@@ -695,7 +695,7 @@ instead of assuming one tier:
   z3.s, z0.s` and `cmpeq p1.s, p0/z, z0.s, z1.s`). Precedents:
   `tests/cpu/sve/case/neon_rot_2src_sve.cpp`,
   `neon_rot_store_only_sve.cpp`, `neon_rot_u8x16_sve.cpp`; migrated family:
-  `tests/cpu/misc/neon_rot_*.cpp` (except `rowmajor_scalar64` — already
+  `tests/cpu/memory/rotation/neon_rot_*.cpp` (except `rowmajor_scalar64` — already
   fully scalar, a separate scalar-vs-scalar same-code gap, see below) +
   `tests/cpu/arm64/neon_rot_2src.cpp` + the issue #373 second baton:
   `tests/cpu/sve/sve_rot_*.cpp` (5 files / 8 tests), the 15
@@ -709,7 +709,7 @@ instead of assuming one tier:
   negations, never an algebraically-simplified form; the divergences
   include the sign of zero when a product is ±0), `core179_kernel_sdc_repro.cpp`,
   `arm64/neon_test.cpp`, `sve/fma2/neon_add_sve.cpp`,
-  `misc/neon_rot_ldr_rand{,_thread}.cpp` (a PR #412 leftover found by the
+  `memory/rotation/neon_rot_ldr_rand{,_thread}.cpp` (a PR #412 leftover found by the
   second baton's marker sweep). The scalar64 gap ruling (2026-11-08, second
   baton): left as-is by design — its tested datapath IS the scalar ALU, the
   paradigm's fix direction inverts (a NEON-computed golden), which needs
@@ -744,11 +744,11 @@ instead of assuming one tier:
   the slot value depends on which element a still-running worker is at;
   a run-side sweep races). Boundary to state honestly: post-loop sweeps
   cover persistent faults fully, mercurial ones only in the final iteration.
-  Precedents: `tests/cpu/arm64/movbe.cpp`, `tests/cpu/misc/movbe_l1d_variants.cpp`
+  Precedents: `tests/cpu/arm64/movbe.cpp`, `tests/cpu/memory/byte_swap/movbe_l1d_variants.cpp`
   (inline-asm variants), `tests/cpu/sve/case/movbe_dump_sve.cpp` (svtbl),
-  `tests/cpu/misc/partial_store_forwarding.cpp` (pre-store capture +
-  register splice golden), `tests/cpu/memory/memcpy_rewr.cpp` (arithmetic
-  `i ^ C` golden for a memcpy chain), `tests/cpu/cache/cachebounce.cpp`
+  `tests/cpu/memory/forwarding/partial_store_forwarding.cpp` (pre-store capture +
+  register splice golden), `tests/cpu/memory/copy/memcpy_rewr.cpp` (arithmetic
+  `i ^ C` golden for a memcpy chain), `tests/cpu/memory/cache/stress/cachebounce.cpp`
   (per-CPU register counts vs bounced atomics).
 - **Long accumulate chains need segmented intermediate checkpoints** (issue
   #376 paradigm, template:
@@ -777,7 +777,7 @@ instead of assuming one tier:
   `docs/superpowers/inventory/issue376-chain-checkpoints/verdicts.md`.)
 - **Fixed-width SVE packet backends (Eigen): compile per tier, dispatch at
   run time** (2026-11-03 pattern, template:
-  `tests/cpu/eigen_svd/sandstone_eigen_sve_dispatch.h`): Eigen's SVE
+  `tests/cpu/numerics/eigen/svd/sandstone_eigen_sve_dispatch.h`): Eigen's SVE
   packet backend is compile-time fixed-width
   (`arm_sve_vector_bits(EIGEN_ARM64_SVE_VL)`), and sizeless VLA packets
   cannot be struct members at the C++ language level (twice-confirmed

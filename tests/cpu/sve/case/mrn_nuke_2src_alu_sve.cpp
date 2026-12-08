@@ -6,7 +6,7 @@
  * @test @b mrn_nuke_2src_alu_sve
  * @parblock
  * SVE port of mrn_nuke_2src_alu (source: missing_testcases_20261009/
- * tests/cpu/misc/mrn_nuke_2src_alu.cpp).
+ * tests/cpu/memory/forwarding/mrn/mrn_nuke_2src_alu.cpp).
  *
  * mrn_nuke skeleton (svst1 temp -> ldr z -> svst1 dst, the memory-renaming
  * store->load forwarding amplifier) fed by a 2-source load + data-ALU
