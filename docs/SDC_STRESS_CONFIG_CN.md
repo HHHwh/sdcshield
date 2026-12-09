@@ -171,7 +171,7 @@ arena 越大，golden/被测元素的随机落点跨度越大（覆盖更多 cac
 |---|---|---|---|
 | `num_elements` | 每线程转换表元素数 | 1024~16M | 自适应 60% 内存 |
 
-### SVE mesh（tests/cpu/sve/mesh 18 个文件）
+### SVE mesh（tests/cpu/memory/interconnect 中 18 个 SVE 文件）
 | knob | 含义 | 范围 | 缺省 |
 |---|---|---|---|
 | `buffer_bytes` | 共享缓冲目标字节 | 1MiB~16TiB | 物理内存 90% ÷ 2 |

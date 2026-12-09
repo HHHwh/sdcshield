@@ -527,7 +527,7 @@ gh release download build-20260920-abc12345 -D ./rel  # 取回 tarball
 |---|---|---|
 | `string::contains`→`.find()`(3 处) | 并进 `framework/compat/`:polyfill 头里加 `#define contains find`(粗)或 compat `<string>` shim | `framework/compat/` |
 | `udf #0x1234`→`.inst 0x00001234` | 源码 `#ifdef OPENEULER_20_03` 走 `.inst` 分支(additive,合规) | `framework/selftest.cpp` |
-| ACL 子集置空(sed 改 meson.build) | 改成 meson option `-Denable_acl=auto`(无 ACL 库时空集) | `tests/cpu/execution/integer/arm/meson.build` |
+| ACL 子集置空(sed 改 meson.build) | 改成 meson option `-Denable_acl=auto`(无 ACL 库时空集) | `tests/cpu/build/arm_integer/meson.build` |
 
 收敛后:`container-build.sh` 不再 `perl -pi -e` 改源码行,只剩 `CXXFLAGS_EXTRA` 注入 polyfill 头 + 版本宏。这是 15 路构建可维护性的地基。
 

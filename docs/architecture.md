@@ -189,8 +189,9 @@ attribute gaps to firmware vs. hypervisor vs. kernel scheduling).
 
 - `tests/common/` — arch-agnostic (mce_check, smi_count)
 - [`tests/cpu/`](../tests/cpu/README.md) groups tests by the CPU subsystem
-  or workload they exercise. The ARM64 and SVE suites have their own Meson
-  entry points for architecture-specific builds.
+  or workload they exercise. ISA variants are grouped with their peers.
+  The `tests/cpu/build/` manifests manage ARM64 instruction features,
+  vector lengths and library dependencies.
 - `tests/{gpu,idxd}/` — only built for `-Ddevice_type=gpu/idxd`
 - `tests/examples/` — never built; reference only
 

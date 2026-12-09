@@ -12,7 +12,7 @@
  * Build: g++ -O2 -march=armv8.2-a+sve -I<openssl install include> \
  *            this_file.c -o verifier -L<lib> -l:libcrypto.a
  */
-#include "../../tests/cpu/sve/ipsec/sve_sha_kernels.h"
+#include "../../tests/cpu/crypto/ipsec/sve_sha_kernels.h"
 #include <openssl/evp.h>
 #include <cstdio>
 #include <cstdlib>

@@ -87,7 +87,7 @@
   只见单簇 24MB；sysfs 每 CPU `cache/index3` 去重求和才是 96–224MB
   整机总量。sysfs 缺失时 SKIP，不回退 8MB 冒充总量
 - write_only avx2 版簇内并发 >6 线程时聚合超切片（流式为主，源码注记）
-- SVE 孪生不随迁（`tests/cpu/sve/mesh/` 按其自身组织）
+- SVE mesh 负载位于 `tests/cpu/memory/interconnect/`，覆盖跨核传输与缓存访问
 - **NEON/FP64 孪生已统一迁入本目录（2026-11-18 用户指令）+ 复制体
   退役（同日及 2026-12-03 检视裁决）**：现存 NEON 孪生 5 件
   （`memcpy_l3_cache_size_neon`、`llc_{randomized,uniform}_load_neon`、

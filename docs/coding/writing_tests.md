@@ -693,14 +693,15 @@ instead of assuming one tier:
   SVE `zN.`/`pN.` instruction forms — the SVE half verified against real
   disassembly of the pre-conversion golden symbols, e.g. `fmad z1.s, p0/m,
   z3.s, z0.s` and `cmpeq p1.s, p0/z, z0.s, z1.s`). Precedents:
-  `tests/cpu/sve/case/neon_rot_2src_sve.cpp`,
+  `tests/cpu/memory/rotation/neon_rot_2src_sve.cpp`,
   `neon_rot_store_only_sve.cpp`, `neon_rot_u8x16_sve.cpp`; migrated family:
   `tests/cpu/memory/rotation/neon_rot_*.cpp` (except `rowmajor_scalar64` — already
   fully scalar, a separate scalar-vs-scalar same-code gap, see below) +
-  `tests/cpu/arm64/neon_rot_2src.cpp` + the issue #373 second baton:
-  `tests/cpu/sve/sve_rot_*.cpp` (5 files / 8 tests), the 15
-  `tests/cpu/sve/case/neon_rot_*_sve.cpp` VLA variants,
-  `tests/cpu/sve/kreg/arm0102_*_sve.cpp` (5 files; the fma_f32 member uses
+  `tests/cpu/memory/rotation/neon_rot_2src.cpp` + the issue #373 second baton:
+  `tests/cpu/memory/rotation/sve_rot_*.cpp` (5 files / 8 tests), the 15
+  `tests/cpu/memory/rotation/neon_rot_*_sve.cpp` VLA variants,
+  `tests/cpu/execution/vector/arm0102_kreg_*_sve.cpp` and
+  `tests/cpu/execution/fma/arm0102_fma_f32_sve.cpp` (the FMA member uses
   a bit-exact `fmaf` scalar replica on the scalar FP pipe — the independent
   path for an FMA-vector test. Probe-measure the actual SVE semantics
   first: `svmsb_f32_x(pg, c, a, b)` computes `b - c*a` (FMSB writes the
@@ -708,7 +709,7 @@ instead of assuming one tier:
   claimed — replicate the measured per-case compositions with exact
   negations, never an algebraically-simplified form; the divergences
   include the sign of zero when a product is ±0), `core179_kernel_sdc_repro.cpp`,
-  `arm64/neon_test.cpp`, `sve/fma2/neon_add_sve.cpp`,
+  `execution/vector/neon_test.cpp`, `execution/vector/neon_add_sve.cpp`,
   `memory/rotation/neon_rot_ldr_rand{,_thread}.cpp` (a PR #412 leftover found by the
   second baton's marker sweep). The scalar64 gap ruling (2026-11-08, second
   baton): left as-is by design — its tested datapath IS the scalar ALU, the
@@ -744,8 +745,8 @@ instead of assuming one tier:
   the slot value depends on which element a still-running worker is at;
   a run-side sweep races). Boundary to state honestly: post-loop sweeps
   cover persistent faults fully, mercurial ones only in the final iteration.
-  Precedents: `tests/cpu/arm64/movbe.cpp`, `tests/cpu/memory/byte_swap/movbe_l1d_variants.cpp`
-  (inline-asm variants), `tests/cpu/sve/case/movbe_dump_sve.cpp` (svtbl),
+  Precedents: `tests/cpu/memory/byte_swap/movbe.cpp`, `tests/cpu/memory/byte_swap/movbe_l1d_variants.cpp`
+  (inline-asm variants), `tests/cpu/memory/byte_swap/movbe_dump_sve.cpp` (svtbl),
   `tests/cpu/memory/forwarding/partial_store_forwarding.cpp` (pre-store capture +
   register splice golden), `tests/cpu/memory/copy/memcpy_rewr.cpp` (arithmetic
   `i ^ C` golden for a memcpy chain), `tests/cpu/memory/cache/stress/cachebounce.cpp`
@@ -1193,6 +1194,6 @@ SDC 证据要求失败时记录 golden/actual/xor 逐元素值。热路径（比
 report_fail_msg）不得因加 dump 而改变指令时序——所有 dump 代码必须位于
 "健康核永远不进"的失败分支内部（自有 `{}` 块、自有 `_dump_` 前缀局部变量、
 无 early return），上限 8 条 mismatch + 1 行总数。提交前用 objdump 对照热循环
-不变（参考 tests/cpu/sve/core179/movbe_dump_probe_* 与本目录 55 个测试的
+不变（参考 tests/cpu/memory/byte_swap/movbe_dump_probe_* 与本目录 55 个测试的
 2026-10-12 批量改造）。框架 `memcmp_or_fail` 自带 mismatch dump，新测试
 优先用它；只在需要保留自定义比较结构时才手写冷路径 dump。

@@ -21,18 +21,15 @@ import re
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-SCAN_DIRS = (
-    ROOT / "tests/cpu/sve",
-    ROOT / "tests/cpu/arm64",
-    ROOT / "tests/cpu/numerics/eigen/gemm",   # Eigen SVE packets are generated in the
-    ROOT / "tests/cpu/numerics/eigen/svd",    # vendored library, not by our own body
-    ROOT / "tests/cpu/numerics/sleef",        # sleef_sve: true-VLA SVE, lives outside
-                                     # the sve/ tree (tests_sve_vla library)
-)
+CPU_TESTS = ROOT / "tests/cpu"
+
+# Preserve assembly strings while ignoring references to instructions in comments.
+COMMENT_OR_STRING = re.compile(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*.*?\*/', re.S)
 
 # Raw vector instructions this suite uses, plus the intrinsic prefixes.
+# svc_* names belong to the store-visibility tests.
 INTRINSIC = re.compile(
-    r"\b(sv[a-z][a-z0-9_]*\(|svcnt[bdhw]\(|"
+    r"\b(sv(?!c_)[a-z][a-z0-9_]*\(|svcnt[bdhw]\(|"
     r"smstart\b|smstop\b|fmopa\b|mova\b|rdsvl\b|rdvl\b)"
 )
 
@@ -93,22 +90,22 @@ def main() -> int:
     args = ap.parse_args()
 
     missing, patched_files = [], 0
-    for d in SCAN_DIRS:
-        for path in sorted(d.rglob("*.cpp")):
-            src = path.read_text(encoding="utf-8", errors="replace")
-            if not (INTRINSIC.search(src) or SVE_HEADER.search(src)):
-                continue                       # no vector datapath: tag not required
-            if not list(blocks(src)):
-                continue                       # no DECLARE_TEST (helper/support file)
-            if args.fix:
-                new, n = fix_file(path, src)
-                if n:
-                    path.write_text(new, encoding="utf-8")
-                    patched_files += 1
-                    src = new
-            for start, end in blocks(src):
-                if not HAS_TAG.search(src[start:end]):
-                    missing.append(str(path.relative_to(ROOT)))
+    for path in sorted(CPU_TESTS.rglob("*.cpp")):
+        src = path.read_text(encoding="utf-8", errors="replace")
+        code = COMMENT_OR_STRING.sub(lambda m: " " if m[0].startswith("/") else m[0], src)
+        if not (INTRINSIC.search(code) or SVE_HEADER.search(code)):
+            continue                       # no vector datapath: tag not required
+        if not list(blocks(src)):
+            continue                       # no DECLARE_TEST (helper/support file)
+        if args.fix:
+            new, n = fix_file(path, src)
+            if n:
+                path.write_text(new, encoding="utf-8")
+                patched_files += 1
+                src = new
+        for start, end in blocks(src):
+            if not HAS_TAG.search(src[start:end]):
+                missing.append(str(path.relative_to(ROOT)))
 
     if args.fix:
         print(f"patched {patched_files} file(s)")
